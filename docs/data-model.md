@@ -42,7 +42,8 @@ status are distinct operations with audit history.
 
 Email/phone sign-in uses one-time email codes. Administrator sessions additionally
 require an authenticator. Authenticator secrets are encrypted with an
-operator-supplied key. Challenge, pending-MFA and authenticated-session deadlines
+operator-supplied key. A secret not yet confirmed with a code is kept until it
+is confirmed or reset, so a setup begun again uses the entry already in the app. Challenge, pending-MFA and authenticated-session deadlines
 are independent; delayed mail does not extend authentication rights indefinitely.
 
 ## Transactions and money

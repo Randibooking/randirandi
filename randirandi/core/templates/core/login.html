@@ -5,6 +5,7 @@
   <p>{{ organization.name }}</p>
   <h1>{{ words.title }}</h1>
   {% if unavailable %}<p class="fallback-error" role="alert">{{ words.unavailable }}</p>{% endif %}
+  {% if words.notice %}<p role="status">{{ words.notice }}</p>{% endif %}
   <form method="post" action="{% url 'login' %}">
     {% csrf_token %}
     <label for="{{ form.identifier.id_for_label }}">{{ form.identifier.label }}</label>

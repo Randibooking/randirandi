@@ -77,6 +77,10 @@ class LoginForm(forms.Form):
         return value
 
 
+# The notices the sign-in page shows once, from the session.
+NOTICES = frozenset({"login.auth-expired"})
+
+
 @never_cache
 @sensitive_post_parameters("identifier")
 @require_http_methods(["GET", "HEAD", "POST"])
@@ -90,6 +94,11 @@ def login(request: HttpRequest) -> HttpResponse:
     )
     status = 200
     unavailable = False
+    # Set once by the authenticator step when its ten minutes ran out.
+    notice = (
+        request.session.pop("login_notice", None) if request.method == "GET" else None
+    )
+    notice = labels.word(organization, notice) if notice in NOTICES else ""
     if request.method == "POST":
         if form.is_valid():
             browser = request.session.get("login_browser")
@@ -132,6 +141,7 @@ def login(request: HttpRequest) -> HttpResponse:
         "identifier": form["identifier"].value() or "",
         "errors": list(form.errors.get("identifier", [])),
         "unavailable": unavailable,
+        "notice": notice,
         "csrf": get_token(request),
     }
     response = render(
@@ -148,6 +158,7 @@ def login(request: HttpRequest) -> HttpResponse:
                 ),
                 "title": labels.word(organization, "login.title"),
                 "unavailable": labels.word(organization, "login.unavailable"),
+                "notice": notice,
                 # The address is a link: the text is escaped, then it is filled.
                 "help": labels.word_html(
                     organization,

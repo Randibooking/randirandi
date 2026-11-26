@@ -427,5 +427,8 @@
   "login.auth-restart": "Start again",
   "login.auth-error": "That code could not be accepted. Check your app and try again.",
   "login.auth-unavailable": "Authenticator sign-in is temporarily unavailable. Please try again later.",
+  "login.auth-open-app": "Open in your authenticator app",
+  "login.auth-limited": "Too many codes were not accepted. Wait 15 minutes and try again.",
+  "login.auth-expired": "Time ran out. Please sign in again.",
   "shell.source": "Source"
 }

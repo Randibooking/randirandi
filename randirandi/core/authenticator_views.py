@@ -3,7 +3,6 @@
 
 import math
 from collections.abc import Callable
-from datetime import timedelta
 from functools import wraps
 from typing import Concatenate
 
@@ -25,9 +24,13 @@ from randirandi.core.member_data import utc_now
 from randirandi.core.models import Authenticator, Member, Organization
 from randirandi.core.network import client_address
 from randirandi.core.organization_request import organization_for_request
-from randirandi.core.otp import enrollment
+from randirandi.core.otp import enrollment, enrollment_uri
 from randirandi.core.presentation import browser_context
-from randirandi.core.second_factor import prepare_authenticator, verify_authenticator
+from randirandi.core.second_factor import (
+    authenticator_limited,
+    prepare_authenticator,
+    verify_authenticator,
+)
 
 
 def without_key[**P](
@@ -54,18 +57,37 @@ def without_key[**P](
     return guarded
 
 
-def pending_proof(request: HttpRequest, org: Organization) -> VerifiedCode | None:
+def pending_in_time(request: HttpRequest) -> bool:
+    """The email proof is less than ten minutes old. Its session outlives it
+    (`login_session_views.email_code`), so a late code still finds it."""
     started = request.session.get("pending_at")
+    return (
+        isinstance(started, (int, float))
+        and not isinstance(started, bool)
+        and math.isfinite(started)
+        and 0 <= utc_now(None).timestamp() - started < 600
+    )
+
+
+def start_again(request: HttpRequest) -> HttpResponse:
+    """Back to the email step. When the ten minutes of a started sign-in ran
+    out, the sign-in page says so once; a page with no sign-in started (a
+    bookmark, Back after logging out) and any other refusal stay silent."""
+    late = "pending_member" in request.session and not pending_in_time(request)
+    request.session.flush()
+    if late:
+        request.session["login_notice"] = "login.auth-expired"
+    return redirect("login")
+
+
+def pending_proof(request: HttpRequest, org: Organization) -> VerifiedCode | None:
     member_id = request.session.get("pending_member")
     authority = request.session.get("pending_authority")
     if (
         request.session.get("pending_organization") != org.pk
         or type(member_id) is not int
         or not isinstance(authority, str)
-        or not isinstance(started, (int, float))
-        or isinstance(started, bool)
-        or not math.isfinite(started)
-        or not 0 <= utc_now(None).timestamp() - started < 600
+        or not pending_in_time(request)
     ):
         return None
     member = Member.objects.of(org).select_related("role").filter(pk=member_id).first()
@@ -102,8 +124,7 @@ def authenticator(request: HttpRequest) -> HttpResponse:
                     else None
                 ),
             )
-        request.session.flush()
-        return redirect("login")
+        return start_again(request)
     device = prepare_authenticator(proof)
     if device is None:
         if request.method == "POST":
@@ -128,18 +149,23 @@ def authenticator(request: HttpRequest) -> HttpResponse:
             request, confirmed, admin_confirmed=True
         ):
             return redirect(landing(request))
-        error, status = labels.word(org, "login.auth-error"), 400
+        limited = authenticator_limited(proof, network=client_address(request))
+        error = labels.word(
+            org, "login.auth-limited" if limited else "login.auth-error"
+        )
+        status = 400
         form = CodeForm()
         device = Authenticator.objects.of(org).filter(pk=device.pk).first()
-        if device is None or pending_proof(request, org) is None:
+        if device is None:
             request.session.flush()
             return redirect("login")
+        if pending_proof(request, org) is None:
+            return start_again(request)
     form.fields["code"].label = labels.word(org, "login.auth-code")
+    secret = device.plain_secret() if not device.confirmed else ""
     key = (
-        enrollment(
-            device.plain_secret(), organization=org.name, member_id=proof.member.pk
-        )[0]
-        if not device.confirmed
+        enrollment(secret, organization=org.name, member_id=proof.member.pk)[0]
+        if secret
         else ""
     )
     ui = {
@@ -151,6 +177,11 @@ def authenticator(request: HttpRequest) -> HttpResponse:
         "error": error,
         "enroll": not device.confirmed,
         "setupKey": key,
+        "setupLink": (
+            enrollment_uri(secret, organization=org.name, member_id=proof.member.pk)
+            if secret
+            else ""
+        ),
         "qr": f"/login/authenticator/qr/{device.pk}/" if key else "",
     }
     words = {
@@ -161,6 +192,7 @@ def authenticator(request: HttpRequest) -> HttpResponse:
             "help": "login.auth-setup-help" if key else "login.auth-help",
             "qr": "login.auth-qr",
             "key": "login.auth-key",
+            "open_app": "login.auth-open-app",
             "submit": "login.title",
             "restart": "login.auth-restart",
         }.items()
@@ -186,12 +218,7 @@ def authenticator_qr(request: HttpRequest, device_id: int) -> HttpResponse:
         raise Http404
     device = (
         Authenticator.objects.of(org)
-        .filter(
-            pk=device_id,
-            member=proof.member,
-            confirmed=False,
-            created_at__gt=utc_now(None) - timedelta(minutes=10),
-        )
+        .filter(pk=device_id, member=proof.member, confirmed=False)
         .first()
     )
     if device is None:

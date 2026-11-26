@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Real administrator factors, resets, replay and tenant boundaries."""
 
+import base64
 import re
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -9,11 +10,13 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from django.conf import settings as django_settings
 from django.contrib.sessions.backends.db import SessionStore
 from django.core import mail
 from django.core.exceptions import PermissionDenied
 from django.db import connections
 from django.test import Client, override_settings
+from django.utils.html import escape
 from django_otp.oath import TOTP  # type: ignore[import-untyped]
 
 from randirandi import labels
@@ -21,6 +24,7 @@ from randirandi.core.audit_types import AuditAction
 from randirandi.core.login_codes import VerifiedCode
 from randirandi.core.member_data import export_member
 from randirandi.core.models import AuditEvent, Authenticator, Member, SecurityNotice
+from randirandi.core.otp import enrollment_uri
 from randirandi.core.second_factor import (
     prepare_authenticator,
     reset_authenticator,
@@ -34,6 +38,7 @@ from tests.fresh_code import fresh
 from tests.operator_erasure import erase
 from tests.test_access_gate import PASSWORD, with_password
 from tests.test_login_sessions import (  # noqa: F401
+    HOST,
     NOW,
     get,
     page_settings,
@@ -191,6 +196,10 @@ def test_pending_factor_requires_current_authority(
         == "/login/"
     )
     assert "_auth_user_id" not in client.session
+    # Only a sign-in whose ten minutes ran out is told so.
+    page = shown(get(client, "/login/"))
+    expired = labels.word(made.organization, "login.auth-expired")
+    assert (expired in page) is (change == "expiry")
 
 
 def test_competing_codes_accept_once_under_application_permissions(
@@ -574,3 +583,116 @@ def test_production_gate_does_not_replace_administrator_factors(
             fresh = Client(enforce_csrf_checks=True)
             email_factor(fresh, made.administrator)
             assert "_auth_user_id" not in fresh.session
+
+
+def shown(response: Any) -> str:
+    """The page as drawn without its scripts: the label catalogue in the page's
+    config holds every text, used or not."""
+    return re.sub(
+        r"<script\b[^>]*>.*?</script>", "", response.content.decode(), flags=re.S
+    )
+
+
+def test_a_restart_after_ten_minutes_keeps_the_key_the_app_saved(
+    made: made_up.MadeUp,
+) -> None:
+    # Tester M7, 2026-11-26: setup took longer than the ten minutes, the page
+    # went back to the start without a word, and the start made a new key, so
+    # the entry already saved in the app was refused for ever.
+    expired = labels.word(made.organization, "login.auth-expired")
+    client = Client()
+    email_factor(client, made.administrator)
+    device = Authenticator.objects.of(made.organization).get(member=made.administrator)
+    saved = device.plain_secret()
+    Authenticator.objects.of(made.organization).filter(pk=device.pk).update(
+        created_at=NOW - timedelta(hours=3)
+    )
+    session = client.session
+    session["pending_at"] = NOW.timestamp() - 600
+    session.save()
+    response = post(client, "/login/authenticator/", code=token(device))
+    assert response.headers["Location"] == "/login/"
+    assert "_auth_user_id" not in client.session
+    assert expired in shown(get(client, "/login/"))
+    assert expired not in shown(get(client, "/login/"))
+    email_factor(client, made.administrator)
+    again = Authenticator.objects.of(made.organization).get(member=made.administrator)
+    assert again.pk == device.pk and again.plain_secret() == saved
+    assert not again.confirmed
+    assert get(client, f"/login/authenticator/qr/{again.pk}/").status_code == 200
+    response = post(client, "/login/authenticator/", code=token(again))
+    assert response.status_code == 302 and response.headers["Location"] == "/"
+    again.refresh_from_db()
+    assert again.confirmed
+
+
+def test_no_sign_in_started_goes_back_without_a_word(made: made_up.MadeUp) -> None:
+    # A bookmark of the setup page, or Back after logging out: nothing ran out.
+    client = Client()
+    email_factor(client, made.administrator)
+    client.cookies.pop(django_settings.SESSION_COOKIE_NAME)
+    response = get(client, "/login/authenticator/")
+    assert response.headers["Location"] == "/login/"
+    page = shown(get(client, "/login/"))
+    assert labels.word(made.organization, "login.auth-expired") not in page
+
+
+def test_a_reload_after_the_ten_minutes_says_time_ran_out(
+    made: made_up.MadeUp,
+) -> None:
+    # Back from the app to the browser, the setup page reloads late.
+    client = Client()
+    email_factor(client, made.administrator)
+    session = client.session
+    session["pending_at"] = NOW.timestamp() - 601
+    session.save()
+    assert get(client, "/login/authenticator/").headers["Location"] == "/login/"
+    expired = labels.word(made.organization, "login.auth-expired")
+    # A HEAD (a prefetch) does not use the notice up.
+    assert client.head("/login/", HTTP_HOST=HOST, secure=True).status_code == 200
+    assert expired in shown(get(client, "/login/"))
+
+
+def test_the_lockout_says_wait_not_wrong_code(made: made_up.MadeUp) -> None:
+    wrong = labels.word(made.organization, "login.auth-error")
+    wait = labels.word(made.organization, "login.auth-limited")
+    client = Client()
+    email_factor(client, made.administrator)
+    device = Authenticator.objects.of(made.organization).get(member=made.administrator)
+    for _ in range(4):
+        page = shown(post(client, "/login/authenticator/", code="000000"))
+        assert wrong in page and wait not in page
+    # The fifth refusal starts the lockout, and says so.
+    page = shown(post(client, "/login/authenticator/", code="000000"))
+    assert wait in page and wrong not in page
+    # The right code is refused too while it lasts, with the same words.
+    response = post(client, "/login/authenticator/", code=token(device))
+    assert response.status_code == 400
+    assert wait in shown(response)
+    assert "_auth_user_id" not in client.session
+
+
+def test_the_setup_key_reads_in_fours_and_a_link_opens_the_app(
+    made: made_up.MadeUp,
+) -> None:
+    client = Client()
+    email_factor(client, made.administrator)
+    device = Authenticator.objects.of(made.organization).get(member=made.administrator)
+    key = base64.b32encode(bytes.fromhex(device.plain_secret())).decode().rstrip("=")
+    page = shown(get(client, "/login/authenticator/"))
+    grouped = " ".join(key[start : start + 4] for start in range(0, len(key), 4))
+    assert f'<p class="fallback-setup-key">{grouped}</p>' in page
+    link = enrollment_uri(
+        device.plain_secret(),
+        organization=made.organization.name,
+        member_id=made.administrator.pk,
+    )
+    assert link.startswith("otpauth://totp/") and f"secret={key}&" in link
+    assert f'href="{escape(link)}"' in page
+    assert labels.word(made.organization, "login.auth-open-app") in page
+    # Once confirmed, neither the key nor the link is shown again.
+    post(client, "/login/authenticator/", code=token(device))
+    post(client, "/logout/")
+    email_factor(client, made.administrator)
+    page = get(client, "/login/authenticator/").content.decode()
+    assert key not in page and "otpauth" not in page

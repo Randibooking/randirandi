@@ -427,5 +427,8 @@
   "login.auth-restart": "Start på nytt",
   "login.auth-error": "Koden ble ikke godkjent. Sjekk autentiseringsappen og prøv igjen.",
   "login.auth-unavailable": "Innlogging med autentiseringsapp er midlertidig utilgjengelig. Prøv igjen senere.",
+  "login.auth-open-app": "Åpne i autentiseringsappen",
+  "login.auth-limited": "For mange koder ble ikke godkjent. Vent 15 minutter og prøv igjen.",
+  "login.auth-expired": "Tiden gikk ut. Logg inn på nytt.",
   "shell.source": "Kildekode"
 }

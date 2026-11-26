@@ -20,6 +20,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from randirandi import labels
 from randirandi.core.admin_views import confirmed_administrator
 from randirandi.core.authentication import (
+    ABSOLUTE_SECONDS,
     establish_session,
     flush_keeping_order,
     landing,
@@ -99,7 +100,10 @@ def email_code(request: HttpRequest) -> HttpResponse:
                 request.session["pending_organization"] = org.pk
                 request.session["pending_authority"] = proof.authority
                 request.session["pending_at"] = utc_now(None).timestamp()
-                request.session.set_expiry(600)
+                # The proof lasts ten minutes (`authenticator_views.pending_in_time`);
+                # the browser keeps its session longer, so a late code is told
+                # that time ran out rather than sent back without a word.
+                request.session.set_expiry(ABSOLUTE_SECONDS)
                 return redirect("authenticator")
             if establish_session(request, proof):
                 return redirect(landing(request))

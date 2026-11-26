@@ -135,7 +135,12 @@ def test_delayed_email_retains_browser_binding_without_extending_code_expiry(
                 assert response.headers["Location"] == "/login/authenticator/"
                 assert client.session["pending_member"] == member.pk
                 assert "_auth_user_id" not in client.session
-                assert response.cookies[settings.SESSION_COOKIE_NAME]["max-age"] == 600
+                # The session outlives the ten-minute proof, which
+                # `authenticator_views.pending_in_time` enforces by itself.
+                assert (
+                    response.cookies[settings.SESSION_COOKIE_NAME]["max-age"]
+                    == 12 * 60 * 60
+                )
             else:
                 assert response.status_code == 302
                 assert response.headers["Location"] == "/"

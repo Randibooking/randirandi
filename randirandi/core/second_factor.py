@@ -59,9 +59,26 @@ def current_administrator(org: Organization, proof: VerifiedCode) -> Member | No
     return member
 
 
+def limited_now(
+    org: Organization | int, member: Member, address: str, moment: datetime
+) -> bool:
+    """Five refused codes for one administrator, or twenty from one network,
+    within 15 minutes: every further code is refused unjudged."""
+    recent = LoginAttempt.objects.of(org).filter(
+        kind="mfa", at__gt=moment - timedelta(minutes=15), outcome="refused"
+    )
+    return (
+        recent.filter(member=member).count() >= 5
+        or recent.filter(network=address).count() >= 20
+    )
+
+
 def prepare_authenticator(
     proof: VerifiedCode, *, now: datetime | None = None
 ) -> Authenticator | None:
+    """The administrator's authenticator, made on first sign-in. An unconfirmed
+    one is kept until confirmed or reset: starting the sign-in again must not
+    void the entry an app already saved."""
     moment = utc_now(now)
 
     def prepare(org: Organization) -> Authenticator | None:
@@ -69,13 +86,6 @@ def prepare_authenticator(
         if member is None:
             return None
         device = Authenticator.objects.of(org).filter(member=member).first()
-        if (
-            device is not None
-            and not device.confirmed
-            and device.created_at <= moment - timedelta(minutes=10)
-        ):
-            device.delete()
-            device = None
         if device is None:
             device = Authenticator.objects.create(
                 organization=org,
@@ -123,20 +133,10 @@ def verify_authenticator(
                 outcome="refused",
             )
             return None
-        recent = LoginAttempt.objects.of(org).filter(
-            kind="mfa", at__gt=moment - timedelta(minutes=15), outcome="refused"
-        )
-        limited = (
-            recent.filter(member=member).count() >= 5
-            or recent.filter(network=address).count() >= 20
-        )
+        limited = limited_now(org, member, address, moment)
         device = Authenticator.objects.of(org).filter(member=member).first()
         counter = None
-        if (
-            not limited
-            and device is not None
-            and (device.confirmed or device.created_at > moment - timedelta(minutes=10))
-        ):
+        if not limited and device is not None:
             counter = checked_counter(device, code, moment.timestamp())
         LoginAttempt.objects.create(
             organization=org,
@@ -177,6 +177,17 @@ def verify_authenticator(
             limited=True,
         )
         return None
+
+
+def authenticator_limited(
+    proof: VerifiedCode, *, network: str, now: datetime | None = None
+) -> bool:
+    """Whether this administrator's codes are refused unjudged right now, so the
+    sign-in page says wait rather than wrong code. Read after a refusal."""
+    address = str(ipaddress.ip_address(network))
+    return limited_now(
+        proof.member.organization_id, proof.member, address, utc_now(now)
+    )
 
 
 CODE_REFUSED = "The code from your authenticator app was not accepted."
@@ -226,13 +237,7 @@ def with_fresh_code[T](
             raise PermissionDenied(
                 "An active administrator of this organization is required."
             )
-        recent = LoginAttempt.objects.of(org).filter(
-            kind="mfa", at__gt=moment - timedelta(minutes=15), outcome="refused"
-        )
-        limited = (
-            recent.filter(member=member).count() >= 5
-            or recent.filter(network=address).count() >= 20
-        )
+        limited = limited_now(org, member, address, moment)
         device = Authenticator.objects.of(org).filter(member=member).first()
         counter = None
         if not limited and device is not None and device.confirmed:

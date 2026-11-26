@@ -5,7 +5,7 @@ import createCache from '@emotion/cache';
 import { CacheProvider } from '@emotion/react';
 import {
   Alert, Autocomplete, Box, Button, Card, CssBaseline, FormControl, FormLabel,
-  Link, Stack, TextField, Typography,
+  Link, Stack, TextField, Typography, useMediaQuery,
 } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import AppTheme from './theme/AppTheme';
@@ -91,6 +91,7 @@ function Login({ config, initialValue }) {
     {config.unavailable && <Alert severity="error">
       {label('login.unavailable')}
     </Alert>}
+    {config.notice && <Alert severity="info" role="status">{config.notice}</Alert>}
     <Box component="form" method="post" action={config.action}
       onSubmit={() => setPending(true)}
       sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -152,6 +153,8 @@ function Login({ config, initialValue }) {
 
 function Code({ config, initialValue }) {
   const authenticator = config.screen === 'authenticator';
+  // A phone cannot scan its own screen: there the app opens from a link.
+  const touch = useMediaQuery('(pointer: coarse)', { noSsr: true });
   const [pending, setPending] = React.useState(false);
   React.useEffect(() => {
     const ready = () => setPending(false);
@@ -171,6 +174,9 @@ function Code({ config, initialValue }) {
         sx={{ width: 220, height: 220, maxWidth: '100%', alignSelf: 'center' }} />
       <Typography variant="body2">{label('login.auth-key')}</Typography>
       <Typography component="code" sx={{ overflowWrap: 'anywhere' }}>{config.setupKey}</Typography>
+      {touch && config.setupLink && <Button href={config.setupLink} variant="outlined">
+        {label('login.auth-open-app')}
+      </Button>}
     </>}
     <Box component="form" method="post" action={config.action}
       onSubmit={() => setPending(true)} sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>

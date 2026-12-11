@@ -68,15 +68,15 @@ RANDIRANDI_BIND=
 RANDIRANDI_HTTP_PORT=
 RANDIRANDI_HTTPS_PORT=
 
-# The machine identity that reads this environment's secrets from Infisical
-# when a process starts (randirandi/infisical.py). The first and the last are
-# not secrets. Supply the client secret through the operator's secret manager.
-# With none of the three, as on
-# the laptop, nothing is fetched and the secrets above come from the
-# environment.
-RANDIRANDI_INFISICAL_CLIENT_ID=
-RANDIRANDI_INFISICAL_CLIENT_SECRET=
-RANDIRANDI_INFISICAL_PROJECT=
+# The identity that reads this environment's secrets from OpenBao when a
+# process starts (randirandi/openbao.py): the AppRole's role id (not a
+# secret), its secret id and the key that joins the tailnet for the read. The
+# last two are taken out of the process environment at once. Supply them
+# through the operator's secret manager. With none of the three, as on the
+# laptop, nothing is fetched and the secrets above come from the environment.
+RANDIRANDI_OPENBAO_ROLE_ID=
+RANDIRANDI_OPENBAO_SECRET_ID=
+RANDIRANDI_TAILNET_KEY=
 # Public database-instance identifier, handed only to the sandbox worker.
 RANDIRANDI_BACKUP_CHECK_INSTANCE_ID=
 

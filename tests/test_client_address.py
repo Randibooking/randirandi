@@ -5,7 +5,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured, SuspiciousOperation
 from django.test import RequestFactory, override_settings
 
-from randirandi import infisical
+from randirandi import openbao
 from randirandi.core.network import client_address
 from randirandi.environment import client_address_source
 
@@ -67,11 +67,11 @@ def test_source_configuration_is_explicit_and_has_no_automatic_header_detection(
     None
 ):
     assert client_address_source({}) == "direct"
-    assert client_address_source({infisical.CLIENT_ID: "fictional"}) == "direct"
+    assert client_address_source({openbao.ROLE_ID: "fictional"}) == "direct"
     assert (
         client_address_source(
             {
-                infisical.CLIENT_ID: "fictional",
+                openbao.ROLE_ID: "fictional",
                 "RANDIRANDI_CLIENT_ADDRESS_SOURCE": "direct",
             }
         )

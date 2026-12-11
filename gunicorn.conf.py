@@ -18,7 +18,7 @@ worker_tmp_dir = "/dev/shm"  # noqa: S108
 control_socket_disable = True
 # The app is loaded once, before the workers are made. The secrets are
 # fetched once for each start, and a worker that is replaced while the app
-# runs gets them from the process that made it, not from Infisical.
+# runs gets them from the process that made it, not from OpenBao.
 preload_app = True
 
 # Caddy is the only caller, and it sets the forwarded headers itself.

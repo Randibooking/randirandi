@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""TLS-only SMTP settings; credentials stay in the process's Infisical mapping."""
+"""TLS-only SMTP settings; credentials stay in the process's OpenBao mapping."""
 
 import contextlib
 import re

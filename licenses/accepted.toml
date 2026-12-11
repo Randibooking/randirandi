@@ -35,6 +35,12 @@ licence = "MIT"
 reason = "Secret scanner in the checks; not shipped."
 
 [[accepted]]
+name = "tailscale/tailscale"
+version = "v1.106.4"
+licence = "BSD-3-Clause"
+reason = "Runs on our hosting only; its two binaries join the owner's tailnet for one read of OpenBao at start."
+
+[[accepted]]
 name = "actions/checkout"
 version = "v4"
 licence = "MIT"

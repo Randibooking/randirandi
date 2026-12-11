@@ -2271,10 +2271,6 @@
     "header": true,
     "licence": "AGPL-3.0-only"
   },
-  "randirandi/infisical.py": {
-    "header": true,
-    "licence": "AGPL-3.0-only"
-  },
   "randirandi/labels.py": {
     "header": true,
     "licence": "AGPL-3.0-only"
@@ -2304,6 +2300,10 @@
     "licence": "AGPL-3.0-only"
   },
   "randirandi/member_parsers.py": {
+    "header": true,
+    "licence": "AGPL-3.0-only"
+  },
+  "randirandi/openbao.py": {
     "header": true,
     "licence": "AGPL-3.0-only"
   },
@@ -2855,10 +2855,6 @@
     "header": true,
     "licence": "AGPL-3.0-only"
   },
-  "tests/test_infisical.py": {
-    "header": true,
-    "licence": "AGPL-3.0-only"
-  },
   "tests/test_jobs.py": {
     "header": true,
     "licence": "AGPL-3.0-only"
@@ -3004,6 +3000,10 @@
     "licence": "AGPL-3.0-only"
   },
   "tests/test_old_bookings.py": {
+    "header": true,
+    "licence": "AGPL-3.0-only"
+  },
+  "tests/test_openbao.py": {
     "header": true,
     "licence": "AGPL-3.0-only"
   },

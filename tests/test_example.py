@@ -16,7 +16,7 @@ def test_example_is_local_and_drops_inherited_service_credentials() -> None:
             "PATH": "/usr/bin",
             "RANDIRANDI_ENVIRONMENT": "production",
             "RANDIRANDI_BIND": "0.0.0.0",  # noqa: S104 -- inherited value must be ignored
-            "RANDIRANDI_INFISICAL_PROJECT": "private-project",
+            "RANDIRANDI_OPENBAO_ROLE_ID": "private-role",
             "RANDIRANDI_SMTP_PASSWORD": "fictional-provider-value",
             "RANDIRANDI_SANDBOX_MAIL_TO": "someone@example.test",
             "COMPOSE_PROJECT_NAME": "another-stack",
@@ -30,7 +30,7 @@ def test_example_is_local_and_drops_inherited_service_credentials() -> None:
     assert env["RANDIRANDI_MADE_UP_MEMBERS"] == "1"
     assert "COMPOSE_PROJECT_NAME" not in env
     assert "RANDIRANDI_SANDBOX_MAIL_TO" not in env
-    assert not any("INFISICAL" in key or "SMTP" in key for key in env)
+    assert not any("OPENBAO" in key or "SMTP" in key for key in env)
     assert all(len(env[key]) == 64 for key in example.KEYS)
 
 

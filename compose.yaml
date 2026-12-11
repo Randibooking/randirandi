@@ -20,6 +20,7 @@ x-app: &app
     args:
       PYTHON_IMAGE: ${PYTHON_IMAGE:?}
       UV_IMAGE: ${UV_IMAGE:?}
+      TAILSCALE_IMAGE: ${TAILSCALE_IMAGE:?}
   tmpfs: [/tmp]
 
 x-app-environment: &app-environment

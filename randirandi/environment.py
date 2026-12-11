@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.validators import URLValidator, validate_email
 
-from randirandi import infisical
+from randirandi import openbao
 
 GATE = "RANDIRANDI_ACCESS_GATE_PASSWORD"
 GATE_STATE = "RANDIRANDI_ACCESS_GATE_STATE"
@@ -135,7 +135,7 @@ def authenticator_key(environ: Mapping[str, str], *, required: bool) -> str:
         if required:
             raise ImproperlyConfigured(
                 f"{AUTHENTICATOR_KEY} is not set. A deployed sandbox and "
-                f"production need it (openssl rand -hex 32, kept in Infisical)."
+                f"production need it (openssl rand -hex 32, kept in OpenBao)."
             )
         return ""
     if not re.fullmatch(r"[0-9a-f]{64}", value):
@@ -177,8 +177,8 @@ def load(environ: Mapping[str, str]) -> Deployment:
     """Read the environment and the switches, and refuse what must not run."""
     environment = which(environ)
     sandbox = environment is Environment.SANDBOX
-    # A machine identity is what a deployed container has and a laptop has not.
-    deployed = bool(environ.get(infisical.CLIENT_ID))
+    # An identity is what a deployed container has and a laptop has not.
+    deployed = bool(environ.get(openbao.ROLE_ID))
     debug = switch(environ, "RANDIRANDI_DEBUG", default=False)
     # Production has an explicit state, independent of the password's presence.
     # Sandbox retains its existing password/open-switch contract.
@@ -240,7 +240,7 @@ def load(environ: Mapping[str, str]) -> Deployment:
         if deployed and not gate and not opened:
             raise ImproperlyConfigured(
                 f"A deployed sandbox starts with its access gate or opened on "
-                f"purpose: {GATE} is not in Infisical and {SANDBOX_OPEN} is not on."
+                f"purpose: {GATE} is not in OpenBao and {SANDBOX_OPEN} is not on."
             )
     else:
         on = [

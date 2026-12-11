@@ -6,8 +6,11 @@
 
 ARG PYTHON_IMAGE
 ARG UV_IMAGE
+ARG TAILSCALE_IMAGE
 
 FROM ${UV_IMAGE} AS uv
+
+FROM ${TAILSCALE_IMAGE} AS tailscale
 
 FROM ${PYTHON_IMAGE} AS build
 COPY --from=uv /uv /usr/local/bin/uv
@@ -53,6 +56,9 @@ WORKDIR /app
 # The code belongs to root and the app runs as another user, so the app
 # cannot change its own code.
 COPY --from=build /app /app
+# The tailnet node that joins for the one read of OpenBao at each start
+# (randirandi/openbao.py). Root's, and the app cannot change them.
+COPY --from=tailscale --chown=0:0 --chmod=0755 /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

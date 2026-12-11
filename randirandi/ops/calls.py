@@ -85,7 +85,7 @@ type Run = Callable[..., subprocess.CompletedProcess[str]]
 
 
 def _production_startup() -> dict[str, str]:
-    """Infisical values live in effective settings, not os.environ."""
+    """OpenBao values live in effective settings, not os.environ."""
     if settings.ENVIRONMENT is not Environment.PRODUCTION:
         return {}
     smtp = settings.MAILERS["default"]["OPTIONS"]
@@ -129,9 +129,9 @@ def migrate(
         "RANDIRANDI_SECRET_KEY": secrets.token_urlsafe(50),
     }
     handed.update(_production_startup())
-    # The run has no machine identity, so it fetches nothing from Infisical;
+    # The run has no identity, so it fetches nothing from OpenBao;
     # migration 0044 and production's start need the authenticator key, which
-    # this process read from Infisical at its own start .
+    # this process read from OpenBao at its own start.
     key = settings.AUTHENTICATOR_KEY if authenticator_key is None else authenticator_key
     if key:
         handed["RANDIRANDI_AUTHENTICATOR_KEY"] = key

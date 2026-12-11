@@ -25,7 +25,7 @@ from django.conf import settings
 from django.test import override_settings
 from psycopg import sql
 
-from randirandi import infisical
+from randirandi import openbao
 from randirandi.environment import Environment
 from randirandi.logs import STRUCK
 from randirandi.mail_configuration import mailers
@@ -323,8 +323,7 @@ AT_THE_PLATFORM = {
     "RANDIRANDI_DB_HOST": "10.0.0.2",
     "RANDIRANDI_DB_NAME": "randirandi",
     "RANDIRANDI_DB_USER": "randirandi_app",
-    infisical.CLIENT_ID: "made-up-client-id",
-    infisical.PROJECT: "made-up-project",
+    openbao.ROLE_ID: "made-up-role-id",
     "RANDIRANDI_OUTSIDE_CHECK_ADDRESS": "https://harbourview.sandbox.example/health/",
 }
 
@@ -389,8 +388,8 @@ def test_the_run_is_the_owner_of_the_tables_and_gets_nothing_of_the_apps() -> No
         assert environ["RANDIRANDI_DB_USER"] == OWNER
         assert environ["RANDIRANDI_DB_PASSWORD"] == ONE_RUN
         assert environ["RANDIRANDI_DB_HOST"] == "10.0.0.2"
-        # Without a machine identity the run fetches nothing from Infisical.
-        assert not set(infisical.IDENTITY) & set(environ)
+        # Without an identity the run fetches nothing from OpenBao.
+        assert not set(openbao.IDENTITY) & set(environ)
         assert set(environ) == {
             "PATH",
             "RANDIRANDI_ENVIRONMENT",
@@ -476,7 +475,7 @@ def test_production_startup_uses_only_required_effective_settings(
                 "RANDIRANDI_SMTP_USER",
                 "RANDIRANDI_SMTP_PASSWORD",
             } | ({"RANDIRANDI_ACCESS_GATE_PASSWORD"} if closed else set())
-            assert not set(infisical.IDENTITY) & child.keys()
+            assert not set(openbao.IDENTITY) & child.keys()
             assert not {
                 "persistent-app-db-secret",
                 "persistent-signing-secret",

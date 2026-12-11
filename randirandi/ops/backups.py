@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Read dump and snapshot metadata hourly; never change a recovery point.
 
-The separate read-only key comes from Infisical at startup. Provider
+The separate read-only key comes from OpenBao at startup. Provider
 responses and exception text never enter logs. The deployment key is not
 used here. The monitor reads the configured instance in the Paris region.
 """

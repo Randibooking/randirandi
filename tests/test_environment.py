@@ -5,7 +5,7 @@ import pytest
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from randirandi import infisical
+from randirandi import openbao
 from randirandi.environment import (
     AUTHENTICATOR_KEY,
     DEFAULT_DOCUMENTATION_URL,
@@ -151,8 +151,8 @@ def test_the_deploy_check_is_quiet_about_printed_email_only_under_the_switch() -
     ]
 
 
-# A machine identity is what a deployed container has and a laptop has not.
-DEPLOYED = {infisical.CLIENT_ID: "made-up-client-id", **KEY}
+# An identity is what a deployed container has and a laptop has not.
+DEPLOYED = {openbao.ROLE_ID: "made-up-client-id", **KEY}
 GATE_PASSWORD = "made-up-" * 4
 
 
@@ -219,7 +219,7 @@ def test_the_authenticator_key_is_required_in_production_and_a_deployed_sandbox(
     for environ in (
         {"RANDIRANDI_ENVIRONMENT": "production"},
         {"RANDIRANDI_ENVIRONMENT": "production", AUTHENTICATOR_KEY: "  "},
-        {"RANDIRANDI_ENVIRONMENT": "sandbox", infisical.CLIENT_ID: "made-up"},
+        {"RANDIRANDI_ENVIRONMENT": "sandbox", openbao.ROLE_ID: "made-up"},
     ):
         with pytest.raises(ImproperlyConfigured, match=AUTHENTICATOR_KEY):
             load(environ)

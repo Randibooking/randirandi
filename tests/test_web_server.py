@@ -31,7 +31,7 @@ def test_the_app_is_loaded_once_before_the_workers_are_made() -> None:
     config = runpy.run_path(str(CONFIG))
 
     # The secrets are fetched once for each start. A worker that is replaced
-    # while the app runs does not ask Infisical.
+    # while the app runs does not ask OpenBao.
     assert config["preload_app"] is True
 
 

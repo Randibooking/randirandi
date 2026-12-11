@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Named Vipps credential groups, held in memory by the Infisical startup path."""
+"""Named Vipps credential groups, held in memory by the OpenBao startup path."""
 
 import re
 from collections.abc import Mapping

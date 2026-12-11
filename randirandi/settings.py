@@ -15,9 +15,9 @@ from django.utils.csp import CSP
 
 from randirandi import (
     environment,
-    infisical,
     logs,
     mail_configuration,
+    openbao,
     payment_configuration,
 )
 
@@ -25,9 +25,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 # What the deployment hands over and, at the platform, the secrets fetched
-# from Infisical for this start. Kept here and not in the process environment.
+# from OpenBao for this start. Kept here and not in the process environment.
 # The name is in lower case so that Django does not take it for a setting.
-_environ = infisical.at_start(environment.which(os.environ))
+_environ = openbao.at_start(environment.which(os.environ))
 
 
 def _required(name: str) -> str:
@@ -126,7 +126,7 @@ WSGI_APPLICATION = "randirandi.wsgi.application"
 # Migrations connect as the user that owns the tables. Which one this is
 # follows from the name the deployment hands over. The password comes with
 # the name, for the one run of the migrations and on the laptop; or it is
-# the app user's own, from Infisical.
+# the app user's own, from OpenBao.
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
@@ -151,7 +151,7 @@ DATABASES = {
 # --- Security ----------------------------------------------------------------
 
 # The effective gate password, resolved from the deployment state.
-# Explicitly open production ignores a password still retained in Infisical.
+# Explicitly open production ignores a password still retained in OpenBao.
 ACCESS_GATE_PASSWORD = (
     _environ.get(environment.GATE, "") if SWITCHES.access_gate else ""
 )

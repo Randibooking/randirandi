@@ -2,6 +2,7 @@
 """TLS-only SMTP settings; credentials stay in the process's OpenBao mapping."""
 
 import contextlib
+import logging
 import re
 import smtplib
 import time
@@ -15,7 +16,17 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.mail import EmailMessage
 from django.core.mail.backends import smtp
 from django.core.mail.backends.base import BaseEmailBackend
+from django.core.mail.utils import DNS_NAME
 from django.utils.encoding import punycode
+
+logger = logging.getLogger(__name__)
+
+# How long the first mail route (Scaleway) may take to accept a message before
+# the second (Proton) is tried: the owner's "within about a minute" on the page
+# werkbank/projects/randirandi/second-mail-route-2026-12-16/index.html
+# (16 December 2026), after Scaleway's mail service took minutes to accept
+# messages (incidents `2026-12-16-randirandi-mail-failed`, `-booking-mail`).
+FIRST_WAIT = 60.0
 
 CONSOLE = {"BACKEND": "django.core.mail.backends.console.EmailBackend"}
 
@@ -119,18 +130,119 @@ class SmtpBackend(smtp.EmailBackend):
 
     def send_messages(self, email_messages: Sequence[EmailMessage]) -> int:
         for message in email_messages:
-            headers = message.extra_headers
-            if any(name.lower() == "message-id" for name in headers):
-                continue
-            # The From header Django writes: an explicit one wins, as there.
-            sender = str(headers.get("From", message.from_email))
-            _local, at, domain = parseaddr(sender)[1].rpartition("@")
-            if not at or not domain:
-                continue
-            # A domain IDNA refuses is not usable: Django's own Message-ID stays.
-            with contextlib.suppress(UnicodeError):
-                headers["Message-ID"] = make_msgid(domain=punycode(domain))
+            _give_message_id(message)
         return super().send_messages(email_messages)
+
+
+def _give_message_id(message: EmailMessage) -> None:
+    headers = message.extra_headers
+    if any(name.lower() == "message-id" for name in headers):
+        return
+    # The From header Django writes: an explicit one wins, as there.
+    sender = str(headers.get("From", message.from_email))
+    _local, at, domain = parseaddr(sender)[1].rpartition("@")
+    if not at or not domain:
+        return
+    # A domain IDNA refuses is not usable: Django's own Message-ID stays.
+    with contextlib.suppress(UnicodeError):
+        headers["Message-ID"] = make_msgid(domain=punycode(domain))
+
+
+class TwoRouteBackend(BaseEmailBackend):
+    """Hands each message to the first mail route and, when that has not
+    accepted it within `FIRST_WAIT`, or refuses it or fails, to the second.
+
+    Per message: a stalled message never makes the others go twice. Inside
+    `waiting_until(deadline)` the first route waits `min(FIRST_WAIT, time
+    left)` and the second the time left after that; neither waits less than
+    its own configured timeout. Outside it each keeps its configured timeout.
+    Both attempts carry the same Message-ID, set on the message before the
+    first.
+
+    A first route that timed out after it had been sent the message's data may
+    still deliver it, so a member can get the same mail twice. That is
+    accepted (owner, 16 December 2026: a late mail is better than none).
+
+    Logs name the route and the milliseconds, and the class of the first
+    route's failure; never an address, a code or a body.
+    """
+
+    def __init__(
+        self,
+        *,
+        first: Mapping[str, Any],
+        second: Mapping[str, Any],
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.first = dict(first)
+        self.second = dict(second)
+
+    def send_messages(self, email_messages: Sequence[EmailMessage]) -> int:
+        sent = 0
+        for message in email_messages:
+            _give_message_id(message)
+            if not any(n.lower() == "message-id" for n in message.extra_headers):
+                message.extra_headers["Message-ID"] = make_msgid(domain=DNS_NAME)
+            sent += self._send_one(message)
+        return sent
+
+    def _send_one(self, message: EmailMessage) -> int:
+        started = time.monotonic()
+        deadline = _wait_until.get()
+        first_wait = (
+            contextlib.nullcontext()
+            if deadline is None
+            else waiting_until(min(started + FIRST_WAIT, deadline))
+        )
+        try:
+            with first_wait:
+                if self._through("first", self.first, message):
+                    logger.info(
+                        "email handed over by the first route in %d ms",
+                        _ms(started),
+                    )
+                    return 1
+            reason = "refused"
+        except Exception as error:  # noqa: BLE001 — only its class is logged
+            # The exception text may hold a recipient or authentication material.
+            reason = type(error).__name__
+        logger.warning(
+            "first mail route failed after %d ms (%s); trying the second",
+            _ms(started),
+            reason,
+        )
+        second_started = time.monotonic()
+        try:
+            handed = self._through("second", self.second, message)
+        except Exception as error:
+            logger.warning(
+                "second mail route failed after %d ms (%s)",
+                _ms(second_started),
+                type(error).__name__,
+            )
+            raise
+        if handed:
+            logger.info(
+                "email handed over by the second route in %d ms",
+                _ms(second_started),
+            )
+            return 1
+        logger.warning("second mail route refused the message")
+        return 0
+
+    @staticmethod
+    def _through(alias: str, options: Mapping[str, Any], message: EmailMessage) -> int:
+        # An alias marks the backend as made by the mailer, not directly.
+        route = SmtpBackend(alias=alias, **options)
+        try:
+            return route.send_messages([message]) or 0
+        finally:
+            route.close()
+
+
+def _ms(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
 
 
 class SandboxRouter(BaseEmailBackend):
@@ -241,23 +353,45 @@ def mailers(
 
 
 def _smtp(environ: Mapping[str, str]) -> dict[str, Any]:
-    host = environ.get("RANDIRANDI_SMTP_HOST", "smtp.tem.scaleway.com")
+    first = _route(environ, "RANDIRANDI_SMTP", default_host="smtp.tem.scaleway.com")
+    names = ("HOST", "SECURITY", "PORT", "USER", "PASSWORD")
+    if not any(environ.get(f"RANDIRANDI_SECOND_SMTP_{name}") for name in names):
+        return first
+    second = _route(environ, "RANDIRANDI_SECOND_SMTP", default_host=None)
+    return {
+        "BACKEND": f"{__name__}.TwoRouteBackend",
+        "OPTIONS": {"first": first["OPTIONS"], "second": second["OPTIONS"]},
+    }
+
+
+def _route(
+    environ: Mapping[str, str], prefix: str, *, default_host: str | None
+) -> dict[str, Any]:
+    """One route's `SmtpBackend` settings from `<prefix>_HOST`, `_SECURITY`,
+    `_PORT`, `_USER` and `_PASSWORD`. A route without a default host needs it."""
+    host = environ.get(f"{prefix}_HOST", default_host or "")
+    if default_host is None and not host:
+        raise ImproperlyConfigured(f"{prefix}_HOST is required with the others.")
     if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?", host):
-        raise ImproperlyConfigured("RANDIRANDI_SMTP_HOST must be a hostname.")
-    security = environ.get("RANDIRANDI_SMTP_SECURITY", "starttls")
+        raise ImproperlyConfigured(f"{prefix}_HOST must be a hostname.")
+    security = environ.get(f"{prefix}_SECURITY", "starttls")
     if security not in {"starttls", "tls"}:
-        raise ImproperlyConfigured("RANDIRANDI_SMTP_SECURITY must be starttls or tls.")
-    value = environ.get("RANDIRANDI_SMTP_PORT", "465" if security == "tls" else "587")
+        raise ImproperlyConfigured(f"{prefix}_SECURITY must be starttls or tls.")
+    value = environ.get(f"{prefix}_PORT", "465" if security == "tls" else "587")
     if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
-        raise ImproperlyConfigured("RANDIRANDI_SMTP_PORT must be a valid port.")
+        raise ImproperlyConfigured(f"{prefix}_PORT must be a valid port.")
     credentials = {}
     for option, name in (
-        ("username", "RANDIRANDI_SMTP_USER"),
-        ("password", "RANDIRANDI_SMTP_PASSWORD"),
+        ("username", f"{prefix}_USER"),
+        ("password", f"{prefix}_PASSWORD"),
     ):
         credential = environ.get(name, "")
         if not credential:
-            raise ImproperlyConfigured(f"{name} is required when email is really sent.")
+            raise ImproperlyConfigured(
+                f"{name} is required when email is really sent."
+                if prefix == "RANDIRANDI_SMTP"
+                else f"{name} is required with the other second-route settings."
+            )
         credentials[option] = credential
     return {
         "BACKEND": f"{__name__}.SmtpBackend",

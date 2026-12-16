@@ -389,3 +389,54 @@ def test_a_login_code_carries_the_deployments_domain() -> None:
     sent = email.message_from_bytes(call.args[2])
     domain = settings.SENDER.address.rpartition("@")[2]
     assert sent["Message-ID"].endswith(f"@{domain}>")
+
+
+SECOND = {
+    "RANDIRANDI_SECOND_SMTP_HOST": "smtp.protonmail.ch",
+    "RANDIRANDI_SECOND_SMTP_USER": "noreply@example.test",
+    "RANDIRANDI_SECOND_SMTP_PASSWORD": "fictional-second-only",
+}
+
+
+def test_without_second_route_settings_the_configuration_is_unchanged() -> None:
+    configuration = mailers(CREDENTIALS, console=False)
+    assert configuration["default"]["BACKEND"].endswith(".SmtpBackend")
+
+
+def test_second_route_settings_make_the_two_route_mailer() -> None:
+    options = mailers({**CREDENTIALS, **SECOND}, console=False)["default"]
+    assert options["BACKEND"].endswith(".TwoRouteBackend")
+    assert options["OPTIONS"]["first"]["host"] == "smtp.tem.scaleway.com"
+    second = options["OPTIONS"]["second"]
+    assert (second["host"], second["port"], second["use_tls"]) == (
+        "smtp.protonmail.ch",
+        587,
+        True,
+    )
+    assert second["username"] == "noreply@example.test"
+
+
+@pytest.mark.parametrize("missing", list(SECOND))
+def test_each_missing_second_route_setting_is_refused(missing: str) -> None:
+    with pytest.raises(ImproperlyConfigured, match=missing) as error:
+        mailers(
+            {**CREDENTIALS, **{k: v for k, v in SECOND.items() if k != missing}},
+            console=False,
+        )
+    assert "fictional-second-only" not in str(error.value)
+
+
+def test_an_invalid_second_route_port_is_refused() -> None:
+    with pytest.raises(ImproperlyConfigured, match="RANDIRANDI_SECOND_SMTP_PORT"):
+        mailers(
+            {**CREDENTIALS, **SECOND, "RANDIRANDI_SECOND_SMTP_PORT": "0"},
+            console=False,
+        )
+
+
+def test_the_sandbox_routers_smtp_alias_gets_the_two_route_mailer() -> None:
+    configuration = mailers(
+        {**CREDENTIALS, **SECOND}, console=True, sandbox_to=["owner@example.test"]
+    )
+    assert configuration["smtp"]["BACKEND"].endswith(".TwoRouteBackend")
+    assert configuration["console"] == CONSOLE

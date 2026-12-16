@@ -91,6 +91,15 @@ RANDIRANDI_SMTP_HOST=
 RANDIRANDI_SMTP_PORT=
 RANDIRANDI_SMTP_SECURITY=
 
+# Optional second mail route, tried when the first has not accepted a message
+# within 60 s or refuses it. None set: the first route alone. Any set: host,
+# user and password are all required. Defaults: starttls, port 587.
+RANDIRANDI_SECOND_SMTP_HOST=
+RANDIRANDI_SECOND_SMTP_SECURITY=
+RANDIRANDI_SECOND_SMTP_PORT=
+RANDIRANDI_SECOND_SMTP_USER=
+RANDIRANDI_SECOND_SMTP_PASSWORD=
+
 # --- Test switches ----------------------------------------------------------
 # They follow from the environment and need not be set. Production refuses to
 # start with any of them on, or with debug on. See randirandi/environment.py.

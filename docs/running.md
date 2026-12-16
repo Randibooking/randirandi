@@ -171,7 +171,17 @@ an existing production deployment.
 Use your own domain, sender, brand and provider agreements. Configure TLS,
 allowed hosts, SMTP, database owner/application credentials, authenticator
 encryption, Vipps credentials and public callback addresses. Keep sandbox and
-production separate. The image contains the fictional example setup only;
+production separate. A second mail route is optional; set all of these or none
+(host, user and password required; security defaults to `starttls`, port to 587):
+
+- `RANDIRANDI_SECOND_SMTP_HOST`: the second provider's hostname.
+- `RANDIRANDI_SECOND_SMTP_SECURITY`: `starttls` or `tls`.
+- `RANDIRANDI_SECOND_SMTP_PORT`: its port.
+- `RANDIRANDI_SECOND_SMTP_USER`: its login.
+- `RANDIRANDI_SECOND_SMTP_PASSWORD`: its password or token; from the secret store.
+
+A message goes to the second route when the first has not accepted it within
+60 seconds, or refuses it. The image contains the fictional example setup only;
 load your own configuration separately from a protected source.
 
 Back up and prove restoration of both data and required keys, verify effective

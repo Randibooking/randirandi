@@ -449,3 +449,115 @@ def test_the_wait_ends_with_the_code_also_for_a_provider_slow_at_every_step() ->
         given_up = time.monotonic() - started
     assert 1.0 <= given_up < 1.4
     assert commands == [b"EHLO", b"MAIL"]
+
+
+def two_routes(first_port: int, second_port: int, timeout: float) -> dict[str, object]:
+    """Both routes pointed at fictional servers, without TLS or login."""
+    credentials = {
+        "RANDIRANDI_SMTP_USER": "fictional-project",
+        "RANDIRANDI_SMTP_PASSWORD": "fictional-test-only",
+        "RANDIRANDI_SMTP_HOST": "127.0.0.1",
+        "RANDIRANDI_SMTP_PORT": str(first_port),
+        "RANDIRANDI_SECOND_SMTP_HOST": "127.0.0.1",
+        "RANDIRANDI_SECOND_SMTP_PORT": str(second_port),
+        "RANDIRANDI_SECOND_SMTP_USER": "fictional-second",
+        "RANDIRANDI_SECOND_SMTP_PASSWORD": "fictional-second-only",
+    }
+    configuration = mailers(credentials, console=False)
+    for route in configuration["default"]["OPTIONS"].values():
+        route.update(use_tls=False, username=None, password=None, timeout=timeout)
+    return configuration
+
+
+def a_message() -> EmailMessage:
+    return EmailMessage(
+        "Code", "Your fictional code", "post@example.test", ["member@example.test"]
+    )
+
+
+def test_a_stalled_first_route_hands_the_message_to_the_second(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="randirandi.mail_configuration")
+    message = a_message()
+    with (
+        slow_provider(2.0) as (first, first_commands),
+        slow_provider(0.0) as (second, second_commands),
+        mock.patch("randirandi.mail_configuration.FIRST_WAIT", 0.5),
+        override_settings(MAILERS=two_routes(first, second, 0.1)),
+        waiting_until(time.monotonic() + 30),
+        mail.mailers["default"] as connection,
+    ):
+        assert connection.send_messages([message]) == 1
+    assert b"DATA" not in first_commands
+    assert second_commands == [b"EHLO", b"MAIL", b"RCPT", b"DATA", b"QUIT"]
+    assert "message-id" in {name.lower() for name in message.extra_headers}
+    assert re.search(r"handed over by the second route in [0-9]+ ms", caplog.text)
+    assert "first mail route failed after" in caplog.text
+    assert "member@example.test" not in caplog.text
+    assert "fictional code" not in caplog.text
+
+
+def test_a_refusing_first_route_hands_the_message_to_the_second() -> None:
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        refused = closed.getsockname()[1]
+    with (
+        slow_provider(0.0) as (second, second_commands),
+        override_settings(MAILERS=two_routes(refused, second, 1.0)),
+        mail.mailers["default"] as connection,
+    ):
+        assert connection.send_messages([a_message()]) == 1
+    assert b"DATA" in second_commands
+
+
+def test_an_answering_first_route_is_the_only_one_used(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="randirandi.mail_configuration")
+    with (
+        slow_provider(0.0) as (first, first_commands),
+        override_settings(MAILERS=two_routes(first, 1, 1.0)),
+        mail.mailers["default"] as connection,
+    ):
+        assert connection.send_messages([a_message()]) == 1
+    assert b"DATA" in first_commands
+    assert "handed over by the first route" in caplog.text
+    assert "second" not in caplog.text
+
+
+def test_both_routes_failing_raises() -> None:
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        refused = closed.getsockname()[1]
+    with (
+        override_settings(MAILERS=two_routes(refused, refused, 1.0)),
+        pytest.raises(OSError),
+        mail.mailers["default"] as connection,
+    ):
+        connection.send_messages([a_message()])
+
+
+def test_the_deadline_is_split_between_the_routes() -> None:
+    """Inside waiting_until the first route waits min(FIRST_WAIT, time left)
+    and the second the time left after that; outside, each its own 10 s."""
+
+    def timeouts(waiting: AbstractContextManager[None]) -> list[float]:
+        with (
+            override_settings(MAILERS=two_routes(1, 1, 10)),
+            mock.patch("smtplib.SMTP", side_effect=OSError("fictional")) as plain,
+            pytest.raises(OSError),
+            waiting,
+            mail.mailers["default"] as connection,
+        ):
+            connection.send_messages([a_message()])
+        assert plain.call_count == 2
+        return [call.kwargs["timeout"] for call in plain.call_args_list]
+
+    assert timeouts(contextlib.nullcontext()) == [10, 10]
+    first, second = timeouts(waiting_until(time.monotonic() + 300))
+    assert 55 < first <= 60 and 295 < second <= 300
+    first, second = timeouts(waiting_until(time.monotonic() + 30))
+    assert 25 < first <= 30 and 25 < second <= 30
+    # A deadline sooner than a route's own timeout never shortens it.
+    assert timeouts(waiting_until(time.monotonic() + 2)) == [10, 10]

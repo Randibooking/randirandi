@@ -47,7 +47,7 @@ export function parseWhole(text, least, most = MOST_MONTHS) {
 export const EMAIL = /^[^@\s<>",;]+@[^@\s<>",;]+\.[^@\s<>",;]+$/;
 export const MOST_DAYS = 365;
 export const daysWords = (n) => `${n} day${n === 1 ? '' : 's'}`;
-export const barOk = (text) => text === '' || (text === text.trim() && text.length <= LONGEST_BAR && text.includes('{address}'));
+export const barOk = (text) => text === '' || (text === text.trim() && text.length <= LONGEST_BAR && text.split('{address}').length === 2);
 export const nameOk = (name) => name.trim() !== '' && name.trim().length <= LONGEST_NAME;
 
 // The sheet's fields, as texts, from the place the server sent.
@@ -83,7 +83,7 @@ const WORDS = {
   booking_retention_months: 'A whole number of months, 1 or more.',
   time_zone: 'Choose a time zone.',
   currency: 'Choose a currency.',
-  bar_text: 'Up to 200 characters, with {address}, no space at the start or end; or empty.',
+  bar_text: 'Up to 200 characters, with {address} once, no space at the start or end; or empty.',
 };
 
 // What a draft means: the values the server takes, and the words for each field

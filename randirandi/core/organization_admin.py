@@ -295,6 +295,9 @@ def change(
         bar = values[BAR] if BAR in values else bar_text_of(org)
         if bar and (fault := label_set.fault(language, BAR_LABEL, bar)):
             raise _refuse(BAR, fault)
+        if BAR in values and bar.count("{address}") > 1:
+            # The server's page and React's bar read a second one differently.
+            raise _refuse(BAR, "must hold {address} once, not more.")
         if not changes:
             return
         member_months = org.member_retention_months

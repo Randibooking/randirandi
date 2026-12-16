@@ -175,7 +175,7 @@ test('a save sends the bar text only when it changed, and empty sends empty', ()
 });
 
 test('a bar text that cannot be one offers no save, with its words', () => {
-  for (const bad of ['no address here', ' {address}', '{address} ', `${'x'.repeat(200)} {address}`]) {
+  for (const bad of ['no address here', ' {address}', '{address} ', '{address} and {address}', `${'x'.repeat(200)} {address}`]) {
     assert.equal(barOk(bad), false, bad);
     assert.equal(saveBody(place, { ...draftOf(place), bar_text: bad }), null, bad);
     assert.match(readDraft(place, { ...draftOf(place), bar_text: bad }).faults.bar_text, /\{address\}/);

@@ -13,3 +13,14 @@ test('the server pages draw the beta bar in the colours of the app\'s bar', () =
   assert.equal(rule.match(/background: ([^;]+);/)[1], bar.match(/backgroundColor: '([^']+)'/)[1]);
   assert.equal(rule.match(/[^-]color: ([^;]+);/)[1], bar.match(/[^-]color: '([^']+)'/)[1]);
 });
+
+test('the bar reads the organization\'s own text around the address, else the catalogue\'s', async () => {
+  const { label, setLabels } = await import('./labels.js');
+  const address = 'board@harbourview.example';
+  const pieces = () => label('shell.beta', { address }).split(address);
+  setLabels({});
+  assert.deepEqual(pieces(), ['We just opened. Tell us what you think: ', '']);
+  setLabels({ 'shell.beta': '<b>Late</b> & slow. Write to {address} today' });
+  assert.deepEqual(pieces(), ['<b>Late</b> & slow. Write to ', ' today']);
+  setLabels({});
+});

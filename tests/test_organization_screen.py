@@ -7,6 +7,7 @@ bookings only, and an export that reloads after edits."""
 
 import html
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -55,7 +56,13 @@ from tests.test_admin_shell import config, sign_in_administrator
 from tests.test_booking_limits import NOW, asked, limits, order
 from tests.test_booking_limits import made as limits_made  # noqa: F401
 from tests.test_calendar import Example
-from tests.test_login_sessions import HOST, get, page_settings  # noqa: F401
+from tests.test_login_sessions import (  # noqa: F401
+    HOST,
+    get,
+    page_settings,
+    post,
+    sign_in,
+)
 from tests.test_login_sessions import NOW as CODE_NOW
 from tests.test_second_factor import clocks, token  # noqa: F401
 from tests.test_setup_file import SETUPS
@@ -1449,3 +1456,79 @@ def test_the_export_after_a_bar_text_writes_it_in_the_labels_and_reads_it_back(
     text = setup_file.write(exported)
     assert "[labels]" in text and "shell.beta" in text
     assert dict(setup_file.parse(text).labels)[BAR] == SLOW
+
+
+# --- The bar's text: escaping, every page, the intended words ------------------------
+
+MARKUP = "<b>&</b> Write to {address}"
+INTENDED = (
+    "E-postene mine kommer sent for tiden. Be om én kode og vent opptil 10 minutter. "
+    "Ber du om en ny, slutter den forrige å virke. Sjekk søppelposten også. "
+    "Står du fast, skriv til {address}"
+)
+
+
+def test_a_bar_text_with_markup_is_shown_as_text_and_carried_as_data(
+    made: made_up.MadeUp,
+) -> None:
+    save(made, bar_text=MARKUP)
+    address = "board@harbourview.example"
+    body = get(Client(), "/login/").content.decode()
+    before = html.escape("<b>&</b> Write to ", quote=True)
+    link = f'<a href="mailto:{address}">{address}</a>'
+    assert f'<div class="fallback-beta">{before}{link}</div>' in body
+    assert "<b>&</b>" not in body
+    # The config is `json_script` (base.html): `<`, `>` and `&` are written as
+    # <, > and & inside the script, so the text is data.
+    script = re.search(r'<script id="rr-config"[^>]*>(.*?)</script>', body, re.S)
+    assert script is not None
+    assert "<b>" not in script.group(1) and "\\u003Cb\\u003E" in script.group(1)
+    assert config(body)["labels"] == {BAR: MARKUP}
+
+
+def test_the_member_pages_and_the_code_page_carry_the_own_bar_text(
+    made: made_up.MadeUp,
+) -> None:
+    save(made, bar_text=SLOW)
+    client = Client()
+    assert sign_in(client, made.member).status_code == 302
+    for path in ("/book/", "/me/"):
+        ui = config(get(client, path).content.decode())
+        assert ui["labels"] == {BAR: SLOW}, path
+        assert ui["contact_email"] == "board@harbourview.example"
+    code_page = Client()
+    get(code_page, "/login/")
+    answer_code = post(code_page, "/login/", identifier=made.member.email)
+    assert answer_code.headers["Location"] == "/login/code/"
+    body = get(code_page, "/login/code/").content.decode()
+    assert config(body)["labels"] == {BAR: SLOW}
+    assert html.escape(SLOW.partition(" {address}")[0], quote=True) in body
+
+
+def test_the_intended_bar_text_goes_round_save_page_and_export(
+    made: made_up.MadeUp,
+) -> None:
+    save(made, language="nb", bar_text=INTENDED)
+    org = current(made)
+    assert (org.language, org.labels) == ("nb", {BAR: INTENDED})
+    assert sheet(made)["bar_text"] == INTENDED
+    address = "board@harbourview.example"
+    body = get(Client(), "/login/").content.decode()
+    before, _, after = html.escape(INTENDED, quote=True).partition("{address}")
+    assert f'{before}<a href="mailto:{address}">{address}</a>{after}' in body
+    page_labels = config(body)["labels"]
+    assert isinstance(page_labels, dict) and page_labels[BAR] == INTENDED
+    exported = setups.export(org)
+    assert dict(exported.labels)[BAR] == INTENDED
+    text = setup_file.write(exported)
+    assert dict(setup_file.parse(text).labels)[BAR] == INTENDED
+
+
+@pytest.mark.parametrize("text", ["{address} and {address}", "{address}{address}"])
+def test_a_bar_text_with_the_address_twice_is_refused_and_writes_nothing(
+    made: made_up.MadeUp, text: str
+) -> None:
+    before = kept(made)
+    found = refused(made, "invalid-bar-text", bar_text=text)
+    assert "once" in found["reason"]
+    assert kept(made) == before

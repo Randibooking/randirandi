@@ -125,8 +125,9 @@ function DetailsSheet({ place, csrf, phone, onClose, onDone, onStale }) {
           {place.languages.map((l) => <MenuItem key={l.code} value={l.code}>{l.name}</MenuItem>)}
         </TextField>
         {field('bar_text', 'Bar text', {
+          // No length cap on the box: a paste is kept whole and a text over 200
+          // characters shows the field's words, never cut without a word.
           multiline: true, minRows: 2,
-          slotProps: { htmlInput: { maxLength: 200 } },
           helperText: shown('bar_text') ?? 'The text of the orange bar at the top of every page, in the organization\'s language. Write {address} where the contact email goes. Empty brings back the standard text.',
         })}
         <Stack {...row}>

@@ -83,7 +83,7 @@ const WORDS = {
   booking_retention_months: 'A whole number of months, 1 or more.',
   time_zone: 'Choose a time zone.',
   currency: 'Choose a currency.',
-  bar_text: 'Up to 200 characters, with {address} once, no space at the start or end; or empty.',
+  bar_text: 'Up to 200 characters, with {address} once; or empty.',
 };
 
 // What a draft means: the values the server takes, and the words for each field
@@ -108,7 +108,10 @@ export function readDraft(place, draft) {
   take('time_zone', place.time_zones.includes(draft.time_zone) ? draft.time_zone : null);
   take('currency', place.currencies.includes(draft.currency) ? draft.currency : null);
   // Empty brings back the catalogue's text. The server checks the language's rule.
-  take('bar_text', barOk(draft.bar_text) ? draft.bar_text : null);
+  // Spaces and line breaks at the ends go, as for the name: a text pasted from
+  // elsewhere often ends with a line break (16 December 2026, on the sandbox).
+  const bar = draft.bar_text.trim();
+  take('bar_text', barOk(bar) ? bar : null);
   return { values, faults };
 }
 

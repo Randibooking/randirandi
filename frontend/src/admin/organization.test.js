@@ -175,13 +175,27 @@ test('a save sends the bar text only when it changed, and empty sends empty', ()
 });
 
 test('a bar text that cannot be one offers no save, with its words', () => {
-  for (const bad of ['no address here', ' {address}', '{address} ', '{address} and {address}', `${'x'.repeat(200)} {address}`]) {
+  for (const bad of ['no address here', '{address} and {address}', `${'x'.repeat(200)} {address}`, `${'x'.repeat(200)} {address}\n`]) {
     assert.equal(barOk(bad), false, bad);
     assert.equal(saveBody(place, { ...draftOf(place), bar_text: bad }), null, bad);
     assert.match(readDraft(place, { ...draftOf(place), bar_text: bad }).faults.bar_text, /\{address\}/);
   }
   assert.equal(barOk(''), true);
   assert.equal(barOk('Write to {address}'), true);
+  assert.equal(barOk(' {address}'), false);
+  assert.equal(barOk('{address} '), false);
+});
+
+test('a pasted bar text saves without the spaces and line breaks at its ends', () => {
+  for (const pasted of ['Write to {address}\n', '  Write to {address} ', '\r\nWrite to {address}\r\n']) {
+    assert.deepEqual(saveBody(place, { ...draftOf(place), bar_text: pasted }),
+      { version: 'abc', bar_text: 'Write to {address}' }, JSON.stringify(pasted));
+  }
+  const own = { ...place, bar_text: 'Late mail: {address}' };
+  assert.equal(saveBody(own, { ...draftOf(own), bar_text: 'Late mail: {address}\n' }), null);
+  assert.deepEqual(saveBody(own, { ...draftOf(own), bar_text: ' \n' }), { version: 'abc', bar_text: '' });
+  const longest = `${'x'.repeat(190)} {address}`;
+  assert.deepEqual(saveBody(place, { ...draftOf(place), bar_text: `${longest}\n` }), { version: 'abc', bar_text: longest });
 });
 
 test('the server\'s refusal of the bar text belongs to its field, in its words', () => {

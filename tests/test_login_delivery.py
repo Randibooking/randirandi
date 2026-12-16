@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from datetime import timedelta
 from threading import Barrier, Event, Thread
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -20,6 +21,7 @@ from django.core.mail import EmailMessage
 from django.core.mail.backends.locmem import EmailBackend
 from django.db import close_old_connections, connection, connections
 from django.test import override_settings
+from django.utils.module_loading import import_string
 
 from randirandi.core import login_delivery
 from randirandi.core.login_codes import LIFETIME, NETWORK_REQUEST_LIMIT, verify_code
@@ -451,7 +453,7 @@ def test_the_wait_ends_with_the_code_also_for_a_provider_slow_at_every_step() ->
     assert commands == [b"EHLO", b"MAIL"]
 
 
-def two_routes(first_port: int, second_port: int, timeout: float) -> dict[str, object]:
+def two_routes(first_port: int, second_port: int, timeout: float) -> dict[str, Any]:
     """Both routes pointed at fictional servers, without TLS or login."""
     credentials = {
         "RANDIRANDI_SMTP_USER": "fictional-project",
@@ -561,3 +563,107 @@ def test_the_deadline_is_split_between_the_routes() -> None:
     assert 25 < first <= 30 and 25 < second <= 30
     # A deadline sooner than a route's own timeout never shortens it.
     assert timeouts(waiting_until(time.monotonic() + 2)) == [10, 10]
+
+
+def test_a_failing_quit_after_an_accepted_message_is_not_a_failure() -> None:
+    with (
+        override_settings(MAILERS=two_routes(1, 2, 1.0)),
+        mock.patch("smtplib.SMTP") as plain,
+    ):
+        plain.return_value.sendmail.return_value = {}
+        plain.return_value.quit.side_effect = smtplib.SMTPException("fictional")
+        with mail.mailers["default"] as connection:
+            assert connection.send_messages([a_message()]) == 1
+        # Only the first route was opened: no second send.
+        assert plain.call_count == 1
+        assert plain.return_value.sendmail.call_count == 1
+
+
+@contextmanager
+def silent_after_data(wait: float) -> Iterator[tuple[int, list[bytes]]]:
+    """A fictional SMTP server that takes the message's data and then says
+    nothing for `wait` seconds: what the first route did on 16 December 2026."""
+    commands: list[bytes] = []
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(10)
+
+        def server() -> None:
+            connection, _address = listener.accept()
+            with contextlib.suppress(OSError), connection:
+                connection.settimeout(10)
+                stream = connection.makefile("rwb")
+                stream.write(b"220 fictional SMTP\r\n")
+                stream.flush()
+                while line := stream.readline():
+                    command = line.split()[0].upper() if line.split() else b""
+                    commands.append(command)
+                    if command == b"DATA":
+                        stream.write(b"354 fictional\r\n")
+                        stream.flush()
+                        while stream.readline() not in (b".\r\n", b""):
+                            pass
+                        time.sleep(wait)
+                        return
+                    stream.write(b"250 fictional\r\n")
+                    stream.flush()
+
+        thread = Thread(target=server, daemon=True)
+        thread.start()
+        try:
+            yield listener.getsockname()[1], commands
+        finally:
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def test_a_first_route_silent_after_the_data_goes_to_the_second() -> None:
+    """The first route has the message's data and may still deliver it, so the
+    member can get the same mail twice. Accepted (owner, 16 December 2026)."""
+    with (
+        silent_after_data(1.5) as (first, first_commands),
+        slow_provider(0.0) as (second, second_commands),
+        mock.patch("randirandi.mail_configuration.FIRST_WAIT", 0.5),
+        override_settings(MAILERS=two_routes(first, second, 0.1)),
+        waiting_until(time.monotonic() + 30),
+        mail.mailers["default"] as connection,
+    ):
+        assert connection.send_messages([a_message()]) == 1
+    assert b"DATA" in first_commands
+    assert b"DATA" in second_commands
+
+
+def test_both_routes_failing_returns_0_when_failing_silently() -> None:
+    backend_path = "randirandi.mail_configuration.TwoRouteBackend"
+    options = two_routes(1, 2, 1.0)["default"]["OPTIONS"]
+    with mock.patch("smtplib.SMTP", side_effect=OSError("fictional")):
+        silent = import_string(backend_path)(
+            alias="x",
+            _ignore_unknown_kwargs={"fail_silently"},
+            fail_silently=True,
+            **options,
+        )
+        assert silent.send_messages([a_message()]) == 0
+        loud = import_string(backend_path)(alias="x", **options)
+        with pytest.raises(OSError):
+            loud.send_messages([a_message()])
+
+
+def test_a_dead_code_does_not_start_the_second_route(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def late(*_args: object, **_kwargs: object) -> None:
+        time.sleep(0.3)
+        raise OSError("fictional")
+
+    with (
+        override_settings(MAILERS=two_routes(1, 2, 0.1)),
+        mock.patch("smtplib.SMTP", side_effect=late) as plain,
+        pytest.raises(smtplib.SMTPServerDisconnected),
+        waiting_until(time.monotonic() + 0.2),
+        mail.mailers["default"] as connection,
+    ):
+        connection.send_messages([a_message()])
+    assert plain.call_count == 1
+    assert "second route is not tried" in caplog.text

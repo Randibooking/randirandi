@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 # werkbank/projects/randirandi/second-mail-route-2026-12-16/index.html
 # (16 December 2026), after Scaleway's mail service took minutes to accept
 # messages (incidents `2026-12-16-randirandi-mail-failed`, `-booking-mail`).
+# Budgets: only a sign-in code, sent inside `waiting_until`, gives the first
+# route up to this long. Every other mail (booking, notices, the job worker)
+# keeps the configured 10 s per socket step, because the worker sends in turn
+# and cannot wait a minute for each mail.
 FIRST_WAIT = 60.0
 
 CONSOLE = {"BACKEND": "django.core.mail.backends.console.EmailBackend"}
@@ -159,6 +163,17 @@ class TwoRouteBackend(BaseEmailBackend):
     Both attempts carry the same Message-ID, set on the message before the
     first.
 
+    Budgets: sign-in codes, sent inside `waiting_until`, give the first route
+    (Scaleway) up to `FIRST_WAIT` = 60 s. Every other mail (booking, notices,
+    the worker) keeps the configured 10 s per socket step on each route; the
+    worker sends in turn and cannot wait a minute for each mail.
+
+    A refusal from the first route also goes to the second. Once the first
+    route has accepted a message, a failure while closing its connection is
+    not a failure of the send. When the deadline of `waiting_until` has passed
+    after the first route, the code is dead and the second route is not
+    started. With `fail_silently`, both routes failing returns 0.
+
     A first route that timed out after it had been sent the message's data may
     still deliver it, so a member can get the same mail twice. That is
     accepted (owner, 16 December 2026: a late mail is better than none).
@@ -166,6 +181,9 @@ class TwoRouteBackend(BaseEmailBackend):
     Logs name the route and the milliseconds, and the class of the first
     route's failure; never an address, a code or a body.
     """
+
+    # Set by Django's base class from the `fail_silently` it is given.
+    _fail_silently: bool
 
     def __init__(
         self,
@@ -212,6 +230,14 @@ class TwoRouteBackend(BaseEmailBackend):
             _ms(started),
             reason,
         )
+        if deadline is not None and time.monotonic() >= deadline:
+            logger.warning(
+                "the code's wait ended after %d ms; the second route is not tried",
+                _ms(started),
+            )
+            if self._fail_silently:
+                return 0
+            raise smtplib.SMTPServerDisconnected("The wait for the provider ended.")
         second_started = time.monotonic()
         try:
             handed = self._through("second", self.second, message)
@@ -221,6 +247,8 @@ class TwoRouteBackend(BaseEmailBackend):
                 _ms(second_started),
                 type(error).__name__,
             )
+            if self._fail_silently:
+                return 0
             raise
         if handed:
             logger.info(
@@ -236,9 +264,13 @@ class TwoRouteBackend(BaseEmailBackend):
         # An alias marks the backend as made by the mailer, not directly.
         route = SmtpBackend(alias=alias, **options)
         try:
+            # Opened here, so that send_messages leaves the closing to us: a
+            # failure of QUIT after the message was accepted is not a failure.
+            route.open()
             return route.send_messages([message]) or 0
         finally:
-            route.close()
+            with contextlib.suppress(Exception):
+                route.close()
 
 
 def _ms(started: float) -> int:

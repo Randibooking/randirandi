@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Organization place (part 7.99): its pure logic, no DOM. The server's
 // answers (randirandi/core/organization_admin.py) are the truth; what is checked
-// here only spares a round trip and says why a Save is not offered. The
-// organization's own words (labels) are not on this screen.
+// here only spares a round trip and says why a Save is not offered. One of the
+// organization's own words, the bar's text (label shell.beta), is on this screen;
+// the other labels are not.
 
 export const NO_LIMIT = 'No limit';
 export const LONGEST_NAME = 200;
+// The most a label's text may be (randirandi/labels.py LONGEST).
+export const LONGEST_BAR = 200;
 export const MOST_TAX = 10000;
 // The most a retention may be: the column's (a small integer).
 export const MOST_MONTHS = 32767;
@@ -44,6 +47,7 @@ export function parseWhole(text, least, most = MOST_MONTHS) {
 export const EMAIL = /^[^@\s<>",;]+@[^@\s<>",;]+\.[^@\s<>",;]+$/;
 export const MOST_DAYS = 365;
 export const daysWords = (n) => `${n} day${n === 1 ? '' : 's'}`;
+export const barOk = (text) => text === '' || (text === text.trim() && text.length <= LONGEST_BAR && text.includes('{address}'));
 export const nameOk = (name) => name.trim() !== '' && name.trim().length <= LONGEST_NAME;
 
 // The sheet's fields, as texts, from the place the server sent.
@@ -62,6 +66,7 @@ export function draftOf(place) {
     booking_retention_months: text(place.booking_retention_months),
     time_zone: place.time_zone,
     currency: place.currency,
+    bar_text: place.bar_text ?? '',
   };
 }
 
@@ -78,6 +83,7 @@ const WORDS = {
   booking_retention_months: 'A whole number of months, 1 or more.',
   time_zone: 'Choose a time zone.',
   currency: 'Choose a currency.',
+  bar_text: 'Up to 200 characters, with {address}, no space at the start or end; or empty.',
 };
 
 // What a draft means: the values the server takes, and the words for each field
@@ -101,6 +107,8 @@ export function readDraft(place, draft) {
   take('booking_retention_months', parseWhole(draft.booking_retention_months, 1));
   take('time_zone', place.time_zones.includes(draft.time_zone) ? draft.time_zone : null);
   take('currency', place.currencies.includes(draft.currency) ? draft.currency : null);
+  // Empty brings back the catalogue's text. The server checks the language's rule.
+  take('bar_text', barOk(draft.bar_text) ? draft.bar_text : null);
   return { values, faults };
 }
 

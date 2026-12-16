@@ -18,8 +18,8 @@ import useRead from './useRead';
 // types): the details as a summary, and one Details sheet to change them. No
 // drawing of it exists in the operator's demo. The server
 // (/admin/organization/...) keeps the rules and answers the place after every
-// save. The organization's own words (labels) and its subdomain are not
-// changed here.
+// save. The bar's text (one label) is on the sheet; the other labels and the
+// subdomain are not changed here.
 
 function Summary({ place, phone, open }) {
   const standard = place.roles.find((r) => r.id === place.standard_role);
@@ -34,6 +34,7 @@ function Summary({ place, phone, open }) {
         <Field label="Free cancellation">{daysWords(place.free_cancellation_days)}</Field>
         <Field label="Standard role">{standard?.name ?? '–'}</Field>
         <Field label="Language">{language?.name ?? place.language}</Field>
+        <Field label="Bar text">{place.bar_text || 'Standard text'}</Field>
       </Card>
       <Card title="Booking limits">
         <Field label="Bookings a day">{limitWords(place.max_bookings_a_day)}</Field>
@@ -123,6 +124,11 @@ function DetailsSheet({ place, csrf, phone, onClose, onDone, onStale }) {
           onChange={(e) => set({ language: e.target.value })} error={!!shown('language')} helperText={shown('language')}>
           {place.languages.map((l) => <MenuItem key={l.code} value={l.code}>{l.name}</MenuItem>)}
         </TextField>
+        {field('bar_text', 'Bar text', {
+          multiline: true, minRows: 2,
+          slotProps: { htmlInput: { maxLength: 200 } },
+          helperText: shown('bar_text') ?? 'The text of the orange bar at the top of every page, in the organization\'s language. Write {address} where the contact email goes. Empty brings back the standard text.',
+        })}
         <Stack {...row}>
           {field('max_bookings_a_day', 'Bookings a day', { slotProps: { htmlInput: { inputMode: 'numeric' } } })}
           {unit('book_ahead_months', 'Book ahead', 'months')}

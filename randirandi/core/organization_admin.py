@@ -4,8 +4,11 @@
 One save changes any of: name, contact email, days of free cancellation,
 standard role, language ,
 bookings a day, book ahead, tax rate, member and booking retention, and the
-default time zone and currency. The subdomain is the address and is not
-changed here; the organization's own words (labels) are not on this screen.
+default time zone and currency, and the bar's text (the organization's own
+words for the label `shell.beta`, the orange bar at the top of every page;
+empty brings back the catalogue's text). The subdomain is the address and is not
+changed here; the organization's other own words (labels) are not on this
+screen, and a save leaves them as they are.
 
 A save runs in `organization_transaction` (the organization's row locked), so
 two administrators take turns. The sheet carries the `version` it was opened
@@ -62,7 +65,12 @@ WHOLE = (
     "free_cancellation_days",
 )
 ROLE = "standard_role"
+# The bar's text: the organization's own text for this label, in its language.
+BAR = "bar_text"
+BAR_LABEL = "shell.beta"
 FIELDS = (*TEXTS, ROLE, *LIMITS, *WHOLE)
+# What a sheet edits: the organization's columns, and the bar's text (a label).
+EDITED = (*FIELDS, BAR)
 # The least each number may be; the setup file's rule for it (`setup_file`).
 LEAST = {
     "max_bookings_a_day": 1,
@@ -78,8 +86,24 @@ MOST = {
 }
 
 
+def bar_text_of(org: Organization) -> str:
+    """The organization's own text for the bar that its language's rule allows;
+    empty when it has none (the catalogue's text shows)."""
+    return label_set.own_words(org.labels, label_set.language_of(org)).get(
+        BAR_LABEL, ""
+    )
+
+
+def _current(org: Organization, key: str) -> object:
+    if key == ROLE:
+        return org.standard_role_id
+    if key == BAR:
+        return bar_text_of(org)
+    return getattr(org, key)
+
+
 def _values(org: Organization) -> list[object]:
-    return [getattr(org, "standard_role_id" if key == ROLE else key) for key in FIELDS]
+    return [_current(org, key) for key in EDITED]
 
 
 def version_of(org: Organization) -> str:
@@ -105,6 +129,7 @@ def place(org: Organization) -> dict[str, object]:
         "language": org.language,
         "time_zone": org.time_zone,
         "currency": org.currency,
+        "bar_text": bar_text_of(org),
         "version": version_of(org),
         "roles": [
             {"id": role.pk, "name": role.name, "admin_access": role.admin_access}
@@ -127,17 +152,17 @@ def _shape(
 ) -> tuple[dict[str, Any], str, dict[str, int], str]:
     """The values a body gives, its version and its confirmation, by type only
     (a wrong type is a bad request; a wrong value is refused with its reason)."""
-    if set(fields) - {*FIELDS, "version", "confirm", "code"}:
+    if set(fields) - {*EDITED, "version", "confirm", "code"}:
         raise ValueError("The body is wrong.")
     version = fields.get("version")
     if not isinstance(version, str):
         raise ValueError("A save names the version it was opened on.")
     found: dict[str, Any] = {}
-    for key in FIELDS:
+    for key in EDITED:
         if key not in fields:
             continue
         value = fields[key]
-        if key in TEXTS:
+        if key in TEXTS or key == BAR:
             if not isinstance(value, str):
                 raise ValueError("A text is text.")
             # The address is trimmed of spaces only: a line break at its end is
@@ -207,6 +232,9 @@ def _checked_by_the_file(values: Mapping[str, Any]) -> None:
             fault = setup_file.organization_text_fault(key, value)
             if fault is None and not value:
                 fault = "must not be empty."
+        elif key == BAR:
+            # Checked in the save, with the language the save leaves.
+            continue
         elif key in LEAST:
             if value is not None or key == "free_cancellation_days":
                 fault = setup_file.whole_number_fault(
@@ -262,11 +290,11 @@ def change(
                 raise SetupRefusedError("unknown-role")
             if role.admin_access:
                 raise SetupRefusedError("standard-admin")
-        changes = [
-            key
-            for key, value in values.items()
-            if value != getattr(org, "standard_role_id" if key == ROLE else key)
-        ]
+        changes = [key for key, value in values.items() if value != _current(org, key)]
+        language = values.get("language", org.language)
+        bar = values[BAR] if BAR in values else bar_text_of(org)
+        if bar and (fault := label_set.fault(language, BAR_LABEL, bar)):
+            raise _refuse(BAR, fault)
         if not changes:
             return
         member_months = org.member_retention_months
@@ -274,6 +302,9 @@ def change(
         for key in changes:
             if key == ROLE:
                 org.standard_role = role
+            elif key == BAR:
+                kept = {k: v for k, v in (org.labels or {}).items() if k != BAR_LABEL}
+                org.labels = {**kept, BAR_LABEL: bar} if bar else kept
             else:
                 setattr(org, key, values[key])
         _checked_by_the_model(org)
@@ -293,7 +324,7 @@ def change(
             actor=administrator, action=AuditAction.CHANGED_ORGANIZATION, target=org
         )
         try:
-            org.save(update_fields=changes)
+            org.save(update_fields=["labels" if key == BAR else key for key in changes])
         except IntegrityError:
             raise SetupRefusedError("invalid") from None
 

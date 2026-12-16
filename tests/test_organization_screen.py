@@ -5,6 +5,7 @@ a stale sheet, concurrent saves, the retention confirmation and its numbers
 (the same the erasing job then erases), the booking limits applying to new
 bookings only, and an export that reloads after edits."""
 
+import html
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -19,7 +20,7 @@ from django.db import connection
 from django.http import HttpResponse
 from django.test import Client
 
-from randirandi import setup_file
+from randirandi import labels, setup_file
 from randirandi.core import admin_setup_views as views
 from randirandi.core import (
     audit,
@@ -1282,3 +1283,169 @@ def test_the_export_after_the_new_fields_reads_back_the_same(
         assert setup_file.parse(setup_file.write(exported)).organization == (
             exported.organization
         )
+
+
+# --- The bar's text ----------------------------------------------------------------
+
+BAR = "shell.beta"
+SLOW = (
+    "My emails are arriving late. Ask for one code and wait up to 10 minutes. "
+    "Stuck? Write to {address}"
+)
+SLOW_NB = "E-postene mine kommer sent. Står du fast, skriv til {address}"
+
+
+def test_the_place_carries_the_bar_text_empty_until_the_organization_sets_one(
+    made: made_up.MadeUp,
+) -> None:
+    assert sheet(made)["bar_text"] == ""
+    assert save(made, bar_text=SLOW)["bar_text"] == SLOW
+    assert sheet(made)["bar_text"] == SLOW
+
+
+def test_a_bar_text_is_saved_audited_and_shown_on_every_page(
+    made: made_up.MadeUp,
+) -> None:
+    found = save(made, bar_text=SLOW)
+    assert found["bar_text"] == SLOW
+    assert current(made).labels == {BAR: SLOW}
+    assert len(events(made)) == 1
+    address = "board@harbourview.example"
+    link = f'<a href="mailto:{address}">{address}</a>'
+    client = Client()
+    # The server-drawn sign-in page, and its config the React bar reads.
+    body = get(client, "/login/").content.decode()
+    before, _, after = html.escape(SLOW, quote=True).partition("{address}")
+    assert f'<div class="fallback-beta">{before}{link}{after}</div>' in body
+    assert "We just opened" not in body
+    ui = config(body)
+    assert ui["labels"] == {BAR: SLOW}
+    assert (ui["beta_before"], ui["beta_after"]) == SLOW.partition("{address}")[::2]
+    # Admin's own page: the shell's bar reads the organization's words.
+    with application_login():
+        sign_in_administrator(client, made.administrator)
+        admin = config(get(client, "/admin/organization/").content.decode())
+    assert admin["labels"] == {BAR: SLOW}
+    assert admin["contact_email"] == address
+    assert admin["beta_before"] == SLOW.partition("{address}")[0]
+
+
+def test_an_empty_bar_text_brings_back_the_catalogue_and_keeps_other_labels(
+    made: made_up.MadeUp,
+) -> None:
+    Organization.objects.filter(pk=made.organization.pk).update(
+        labels={"shell.free": "Free here", BAR: SLOW}
+    )
+    found = save(made, bar_text="")
+    assert found["bar_text"] == ""
+    assert current(made).labels == {"shell.free": "Free here"}
+    body = get(Client(), "/login/").content.decode()
+    assert "We just opened. Tell us what you think: " in body
+    assert SLOW.partition(" {address}")[0] not in body
+    assert len(events(made)) == 1
+
+
+def test_a_save_of_other_fields_keeps_every_label_as_it_is(
+    made: made_up.MadeUp,
+) -> None:
+    labels_now = {"shell.free": "Free here", BAR: SLOW}
+    Organization.objects.filter(pk=made.organization.pk).update(labels=labels_now)
+    save(made, name="Other name")
+    assert current(made).labels == labels_now
+    save(made, bar_text=SLOW + " Thanks")
+    assert current(made).labels == {**labels_now, BAR: SLOW + " Thanks"}
+
+
+def test_the_same_bar_text_changes_nothing_and_writes_no_event(
+    made: made_up.MadeUp,
+) -> None:
+    save(made, bar_text=SLOW)
+    before = kept(made)
+    save(made, bar_text=SLOW)
+    assert kept(made) == before and len(events(made)) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("Write to us", "placeholders"),
+        ("Write to {address} or {phone}", "placeholders"),
+        ("Write to {addres}", "placeholders"),
+        ("x" * 201 + " {address}", "longer than 200"),
+        (" Write to {address}", "space"),
+        ("Write to {address} ", "space"),
+        ("   ", "space"),
+    ],
+)
+def test_a_bar_text_the_label_rule_refuses_is_refused_in_words_and_writes_nothing(
+    made: made_up.MadeUp, text: str, words: str
+) -> None:
+    before = kept(made)
+    found = refused(made, "invalid-bar-text", bar_text=text)
+    assert words in found["reason"]
+    assert kept(made) == before
+
+
+def test_a_bar_text_must_be_text(made: made_up.MadeUp) -> None:
+    for bad in (5, None, ["x"]):
+        version = organization_admin.version_of(current(made))
+        answer(call(made, "change", {"version": version, "bar_text": bad}), 400)
+
+
+def test_a_stale_sheet_does_not_overwrite_the_bar_text(made: made_up.MadeUp) -> None:
+    version = organization_admin.version_of(current(made))
+    save(made, bar_text=SLOW)
+    before = kept(made)
+    refused(made, "stale", bar_text="Other {address}", version=version)
+    assert kept(made) == before
+    assert version != organization_admin.version_of(current(made))
+
+
+def test_the_bar_text_is_checked_in_the_language_the_same_save_gives(
+    made: made_up.MadeUp,
+) -> None:
+    save(made, language="nb", bar_text=SLOW_NB)
+    assert current(made).language == "nb"
+    assert current(made).labels == {BAR: SLOW_NB}
+    assert len(events(made)) == 1
+    body = get(Client(), "/login/").content.decode()
+    assert "E-postene mine kommer sent" in body
+
+
+def test_a_language_change_checks_the_text_the_organization_already_has(
+    made: made_up.MadeUp, second_language: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # In `xx` the bar's default has no placeholder, so the text the organization
+    # holds (with {address}) no longer fits and the save is refused.
+    monkeypatch.setitem(labels.CATALOGUES["xx"], BAR, "Beta xx")
+    Organization.objects.filter(pk=made.organization.pk).update(labels={BAR: SLOW})
+    before = kept(made)
+    found = refused(made, "invalid-bar-text", language="xx")
+    assert "placeholders" in found["reason"]
+    assert kept(made) == before
+    # With a text that fits, the same save passes.
+    save(made, language="xx", bar_text="Beta xx own")
+    assert (current(made).language, current(made).labels) == (
+        "xx",
+        {BAR: "Beta xx own"},
+    )
+
+
+def test_a_text_the_new_language_accepts_with_the_language_alone_is_kept(
+    made: made_up.MadeUp,
+) -> None:
+    Organization.objects.filter(pk=made.organization.pk).update(labels={BAR: SLOW})
+    save(made, language="nb")
+    assert current(made).labels == {BAR: SLOW}
+    assert sheet(made)["bar_text"] == SLOW
+
+
+def test_the_export_after_a_bar_text_writes_it_in_the_labels_and_reads_it_back(
+    made: made_up.MadeUp,
+) -> None:
+    save(made, bar_text=SLOW)
+    exported = setups.export(current(made))
+    assert (BAR, SLOW) in exported.labels
+    text = setup_file.write(exported)
+    assert "[labels]" in text and "shell.beta" in text
+    assert dict(setup_file.parse(text).labels)[BAR] == SLOW

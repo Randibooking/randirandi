@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  EMAIL, daysWords, draftOf, eraseWords, failure, limitMonthsWords, limitWords, monthsWords, parseTax, parseWhole, readDraft,
+  EMAIL, barOk, daysWords, draftOf, eraseWords, failure, limitMonthsWords, limitWords, monthsWords, parseTax, parseWhole, readDraft,
   saveBody, taxText, taxWords,
 } from './organization.js';
 
 const place = {
   name: 'Harbourview co-op', subdomain: 'harbourview', contact_email: 'board@harbourview.example', free_cancellation_days: 5, standard_role: 1,
   max_bookings_a_day: 5, book_ahead_months: null, tax_rate: 2500, member_retention_months: 12, booking_retention_months: 36,
-  language: 'en', time_zone: 'Europe/Oslo', currency: 'NOK', version: 'abc',
+  language: 'en', time_zone: 'Europe/Oslo', currency: 'NOK', bar_text: '', version: 'abc',
   roles: [{ id: 1, name: 'Standard', admin_access: false }, { id: 2, name: 'Board', admin_access: true }],
   languages: [{ code: 'en', name: 'English' }, { code: 'nb', name: 'Norsk bokmål' }],
   time_zones: ['Europe/Oslo', 'UTC'], currencies: ['NOK', 'DKK', 'EUR'],
@@ -157,4 +158,40 @@ test('a save sends the days and the address only when they changed', () => {
 test('the server\'s refusal of the days is said in its own words', () => {
   assert.deepEqual(failure({ code: 'invalid-free-cancellation-days', body: { reason: 'must be 365 or less.' } }),
     { field: 'free_cancellation_days', text: 'Must be 365 or less.' });
+});
+
+test('the bar text opens as the place has it, empty when it has none', () => {
+  assert.equal(draftOf(place).bar_text, '');
+  assert.equal(draftOf({ ...place, bar_text: 'Late mail: {address}' }).bar_text, 'Late mail: {address}');
+  assert.equal(saveBody(place, draftOf(place)), null);
+});
+
+test('a save sends the bar text only when it changed, and empty sends empty', () => {
+  const own = { ...place, bar_text: 'Late mail: {address}' };
+  assert.deepEqual(saveBody(place, { ...draftOf(place), bar_text: 'Late mail: {address}' }),
+    { version: 'abc', bar_text: 'Late mail: {address}' });
+  assert.equal(saveBody(own, draftOf(own)), null);
+  assert.deepEqual(saveBody(own, { ...draftOf(own), bar_text: '' }), { version: 'abc', bar_text: '' });
+});
+
+test('a bar text that cannot be one offers no save, with its words', () => {
+  for (const bad of ['no address here', ' {address}', '{address} ', `${'x'.repeat(200)} {address}`]) {
+    assert.equal(barOk(bad), false, bad);
+    assert.equal(saveBody(place, { ...draftOf(place), bar_text: bad }), null, bad);
+    assert.match(readDraft(place, { ...draftOf(place), bar_text: bad }).faults.bar_text, /\{address\}/);
+  }
+  assert.equal(barOk(''), true);
+  assert.equal(barOk('Write to {address}'), true);
+});
+
+test('the server\'s refusal of the bar text belongs to its field, in its words', () => {
+  assert.deepEqual(failure({ code: 'invalid-bar-text', body: { reason: 'must use exactly the placeholders of its default: {address}.' } }),
+    { field: 'bar_text', text: 'Must use exactly the placeholders of its default: {address}.' });
+});
+
+test('the sheet draws the bar text field with its help and the summary shows it', () => {
+  const page = readFileSync(new URL('./OrganizationPage.jsx', import.meta.url), 'utf8');
+  assert.match(page, /field\('bar_text', 'Bar text'/);
+  assert.match(page, /Write \{address\} where the contact email goes\. Empty brings back the standard text\./);
+  assert.match(page, /<Field label="Bar text">/);
 });

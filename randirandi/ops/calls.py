@@ -88,16 +88,22 @@ def _production_startup() -> dict[str, str]:
     """OpenBao values live in effective settings, not os.environ."""
     if settings.ENVIRONMENT is not Environment.PRODUCTION:
         return {}
-    smtp = settings.MAILERS["default"]["OPTIONS"]
+    options = settings.MAILERS["default"]["OPTIONS"]
+    # One route, or a first and a second (mail_configuration._smtp): the run
+    # starts production's settings, so it gets every route the process has.
+    routes = {"RANDIRANDI_SMTP": options.get("first", options)}
+    if "second" in options:
+        routes["RANDIRANDI_SECOND_SMTP"] = options["second"]
     gated = settings.SWITCHES.access_gate
-    result = {
-        "RANDIRANDI_ACCESS_GATE_STATE": "closed" if gated else "open",
-        "RANDIRANDI_SMTP_HOST": smtp["host"],
-        "RANDIRANDI_SMTP_PORT": str(smtp["port"]),
-        "RANDIRANDI_SMTP_SECURITY": "tls" if smtp["use_ssl"] else "starttls",
-        "RANDIRANDI_SMTP_USER": smtp["username"],
-        "RANDIRANDI_SMTP_PASSWORD": smtp["password"],
-    }
+    result = {"RANDIRANDI_ACCESS_GATE_STATE": "closed" if gated else "open"}
+    for prefix, route in routes.items():
+        result |= {
+            f"{prefix}_HOST": route["host"],
+            f"{prefix}_PORT": str(route["port"]),
+            f"{prefix}_SECURITY": "tls" if route["use_ssl"] else "starttls",
+            f"{prefix}_USER": route["username"],
+            f"{prefix}_PASSWORD": route["password"],
+        }
     if gated:
         result["RANDIRANDI_ACCESS_GATE_PASSWORD"] = settings.ACCESS_GATE_PASSWORD
     return result
@@ -139,8 +145,7 @@ def migrate(
         {
             variant
             for name, value in handed.items()
-            if value
-            and (name.endswith(("PASSWORD", "KEY")) or name == "RANDIRANDI_SMTP_USER")
+            if value and (name.endswith(("PASSWORD", "KEY", "SMTP_USER")))
             # text=True performs universal-newline conversion on capture.
             for variant in (value, value.replace("\r\n", "\n").replace("\r", "\n"))
         },

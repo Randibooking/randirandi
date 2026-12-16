@@ -328,8 +328,20 @@ AT_THE_PLATFORM = {
 }
 
 
+SECOND_ROUTE = {
+    "RANDIRANDI_SECOND_SMTP_HOST": "127.0.0.2",
+    "RANDIRANDI_SECOND_SMTP_PORT": "2526",
+    "RANDIRANDI_SECOND_SMTP_SECURITY": "starttls",
+    "RANDIRANDI_SECOND_SMTP_USER": "fictional-second-user",
+    "RANDIRANDI_SECOND_SMTP_PASSWORD": "fictional-second-password",
+}
+
+
 def production_settings(
-    closed: bool, security: str = "starttls", newline: str = "\n"
+    closed: bool,
+    security: str = "starttls",
+    newline: str = "\n",
+    second: bool = False,
 ) -> override_settings:
     return override_settings(
         ENVIRONMENT=Environment.PRODUCTION,
@@ -344,7 +356,8 @@ def production_settings(
                 "RANDIRANDI_SMTP_PASSWORD": (
                     f"fictional-smtp-line-one{newline}fictional-smtp-line-two"
                 ),
-            },
+            }
+            | (SECOND_ROUTE if second else {}),
             console=False,
         ),
     )
@@ -424,10 +437,11 @@ def test_the_run_gets_the_processs_own_authenticator_key_unless_it_has_none(
     assert all("RANDIRANDI_AUTHENTICATOR_KEY" not in e for _, e in other.started)
 
 
+@pytest.mark.parametrize("second", [False, True])
 @pytest.mark.parametrize("closed", [True, False])
 @pytest.mark.parametrize("security", ["starttls", "tls"])
 def test_production_startup_uses_only_required_effective_settings(
-    closed: bool, security: str
+    closed: bool, security: str, second: bool
 ) -> None:
     processes = Processes()
     source = AT_THE_PLATFORM | {
@@ -438,10 +452,13 @@ def test_production_startup_uses_only_required_effective_settings(
         "RANDIRANDI_SMTP_PASSWORD": "stale-process-value",
         "RANDIRANDI_ACCESS_GATE_PASSWORD": "stale-gate-value",
     }
-    with production_settings(closed, security):
+    with production_settings(closed, security, second=second):
         calls.migrate(
             OWNER, ONE_RUN, environ=source, run=processes, authenticator_key="ab" * 32
         )
+        # The run happened: production's start of 16 December 2026 refused
+        # the call (KeyError 'host') once a second route was set.
+        assert processes.started
         for _, child in processes.started:
             assert child["RANDIRANDI_ACCESS_GATE_STATE"] == (
                 "closed" if closed else "open"
@@ -457,10 +474,13 @@ def test_production_startup_uses_only_required_effective_settings(
             assert child["RANDIRANDI_SMTP_PORT"] == "2525"
             assert child["RANDIRANDI_SMTP_SECURITY"] == security
             assert child["RANDIRANDI_SMTP_USER"] == "fictional-smtp-user"
-            assert (
-                child["RANDIRANDI_SMTP_PASSWORD"]
-                == settings.MAILERS["default"]["OPTIONS"]["password"]
-            )
+            first = settings.MAILERS["default"]["OPTIONS"]
+            first = first.get("first", first)
+            assert child["RANDIRANDI_SMTP_PASSWORD"] == first["password"]
+            if second:
+                assert {name: child[name] for name in SECOND_ROUTE} == SECOND_ROUTE
+            # The run rebuilds exactly the mail settings the process has.
+            assert mailers(child, console=False) == settings.MAILERS
             assert child["RANDIRANDI_DB_PASSWORD"] == ONE_RUN
             assert child["RANDIRANDI_AUTHENTICATOR_KEY"] == "ab" * 32
             assert set(child) == set(calls.HANDED_ON) - {"RANDIRANDI_DB_PORT"} | {
@@ -474,7 +494,9 @@ def test_production_startup_uses_only_required_effective_settings(
                 "RANDIRANDI_SMTP_SECURITY",
                 "RANDIRANDI_SMTP_USER",
                 "RANDIRANDI_SMTP_PASSWORD",
-            } | ({"RANDIRANDI_ACCESS_GATE_PASSWORD"} if closed else set())
+            } | ({"RANDIRANDI_ACCESS_GATE_PASSWORD"} if closed else set()) | (
+                set(SECOND_ROUTE) if second else set()
+            )
             assert not set(openbao.IDENTITY) & child.keys()
             assert not {
                 "persistent-app-db-secret",
@@ -483,8 +505,9 @@ def test_production_startup_uses_only_required_effective_settings(
             } & set(child.values())
 
 
+@pytest.mark.parametrize("second", [False, True])
 def test_subprocess_diagnostics_mask_whole_and_overlapping_secrets(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, second: bool
 ) -> None:
     handed: dict[str, str] = {}
 
@@ -493,14 +516,14 @@ def test_subprocess_diagnostics_mask_whole_and_overlapping_secrets(
         secrets = [
             value
             for name, value in handed.items()
-            if name.endswith(("PASSWORD", "KEY")) or name == "RANDIRANDI_SMTP_USER"
+            if name.endswith(("PASSWORD", "KEY", "SMTP_USER"))
         ]
         return subprocess.CompletedProcess(
             command, 1, "diagnostic\n" + "\n".join(secrets), "\n" + "\n".join(secrets)
         )
 
     with (
-        production_settings(True),
+        production_settings(True, second=second),
         caplog.at_level(logging.ERROR, logger="randirandi.ops.calls"),
     ):
         # Owner secret is contained in another value; longest-first masking
@@ -514,8 +537,9 @@ def test_subprocess_diagnostics_mask_whole_and_overlapping_secrets(
         )
     assert told["ok"] is False
     combined = json.dumps(told) + caplog.text
+    assert ("RANDIRANDI_SECOND_SMTP_USER" in handed) is second
     for name, value in handed.items():
-        if name.endswith(("PASSWORD", "KEY")) or name == "RANDIRANDI_SMTP_USER":
+        if name.endswith(("PASSWORD", "KEY", "SMTP_USER")):
             for line in value.splitlines():
                 assert line not in combined
     assert "diagnostic" in combined

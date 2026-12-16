@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Persistent sign-in requests; identity lookup and email run off the HTTP path."""
 
+import contextlib
 import ipaddress
 import logging
 import secrets
 import threading
+import time
 
 from django.core import mail
 from django.db import close_old_connections, connections
 from django.utils.crypto import constant_time_compare
 
+from randirandi import mail_configuration
 from randirandi.core.emails import sign_in_message
 from randirandi.core.login_codes import (
     LIFETIME,
@@ -25,7 +28,11 @@ from randirandi.core.member_data import organization_transaction, utc_now
 from randirandi.core.models import LoginAttempt, LoginRequest, Member, Organization
 
 logger = logging.getLogger(__name__)
-_wake_lock = threading.Lock()
+# How many senders one web process runs at once: the number of requests one
+# network may have waiting (NETWORK_REQUEST_LIMIT). Without a bound, members
+# asking during a provider stall would each hold a thread for up to a code's
+# life. A request beyond it is the worker's, with the configured timeout.
+_senders = threading.BoundedSemaphore(NETWORK_REQUEST_LIMIT)
 
 
 def enqueue_code(
@@ -78,7 +85,10 @@ def enqueue_code(
     return challenge
 
 
-def _deliver(org: Organization, request_id: int) -> None:
+def _deliver(org: Organization, request_id: int, *, wait_for_code: bool) -> None:
+    # Taken before the code is issued, so the wait never outlives the code.
+    deadline = time.monotonic() + LIFETIME.total_seconds()
+
     def claim(current: Organization) -> tuple[IssuedCode, str] | None:
         row = (
             LoginRequest.objects.of(current)
@@ -125,6 +135,7 @@ def _deliver(org: Organization, request_id: int) -> None:
             else None
         )
 
+    started: float | None = None
     try:
         delivery = organization_transaction(org.pk, claim)
         if delivery is None:
@@ -133,20 +144,45 @@ def _deliver(org: Organization, request_id: int) -> None:
         message = sign_in_message(
             organization=org, recipient=recipient, code=issued.code
         )
-        with mail.mailers["default"] as connection:
+        waiting = (
+            mail_configuration.waiting_until(deadline)
+            if wait_for_code
+            else contextlib.nullcontext()
+        )
+        if wait_for_code:
+            # The wait can last minutes; no database connection is held for it.
+            connections.close_all()
+        started = time.monotonic()
+        with waiting, mail.mailers["default"] as connection:
             connection.send_messages([message])
+        # How long the provider took: the measure of the wait above.
+        logger.info("login email handed over in %d ms", _since(started))
     except Exception:  # noqa: BLE001 — never log provider secrets or recipients
         # Provider exceptions may contain recipients or authentication material.
         # A failed request can be retried by asking for a new code.
-        logger.warning("login email delivery failed")
+        if started is None:
+            logger.warning("login email delivery failed")
+        else:
+            logger.warning("login email delivery failed after %d ms", _since(started))
     finally:
         LoginRequest.objects.of(org).filter(
             pk=request_id, claimed_at__isnull=False
         ).delete()
 
 
-def send_pending_codes() -> None:
-    """The existing scheduled worker also drains requests after a web restart."""
+def _since(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
+
+
+def send_pending_codes(*, wait_for_code: bool = False) -> None:
+    """The existing scheduled worker also drains requests after a web restart.
+
+    The website's senders (`wake_delivery`) wait for the mail provider as long
+    as each code can be used. The worker's job keeps the configured timeout:
+    its call runs every job in turn under one time limit, so a long wait there
+    would hold up payments and booking mails. It takes only a request no
+    sender of the website took: one left by a restart, or one made while
+    every sender was busy."""
     moment = utc_now(None)
     for org in Organization.objects.order_by("pk"):
         organization_transaction(
@@ -161,26 +197,31 @@ def send_pending_codes() -> None:
             .values_list("pk", flat=True)[:50]
         )
         for request_id in requests:
-            _deliver(org, request_id)
+            _deliver(org, request_id, wait_for_code=wait_for_code)
 
 
 def wake_delivery() -> None:
-    """One bounded background drain per web process; durable worker is fallback."""
-    if not _wake_lock.acquire(blocking=False):
+    """A background sender for the request just made, so that every request
+    gets its own wait for the provider: a member who asks again while an
+    earlier code still waits is not left to the worker's short timeout
+    (16 December 2026). A sender takes the oldest request no one has taken,
+    so concurrent senders never send one twice. The durable worker is the
+    fallback."""
+    if not _senders.acquire(blocking=False):
         return
 
     def run() -> None:
         close_old_connections()
         try:
-            send_pending_codes()
+            send_pending_codes(wait_for_code=True)
         except Exception:  # noqa: BLE001 — never log provider secrets or recipients
             logger.warning("login email worker failed")
         finally:
             connections.close_all()
-            _wake_lock.release()
+            _senders.release()
 
     try:
         threading.Thread(target=run, name="login-email", daemon=True).start()
     except RuntimeError:
-        _wake_lock.release()
+        _senders.release()
         logger.warning("login email worker unavailable")

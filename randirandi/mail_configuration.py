@@ -3,7 +3,10 @@
 
 import contextlib
 import re
-from collections.abc import Collection, Mapping, Sequence
+import smtplib
+import time
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from email.utils import make_msgid, parseaddr
 from typing import Any
 
@@ -16,10 +19,63 @@ from django.utils.encoding import punycode
 
 CONSOLE = {"BACKEND": "django.core.mail.backends.console.EmailBackend"}
 
+# The moment (time.monotonic()) until which an SMTP connection opened in this
+# thread may wait for the provider; None: the configured timeout alone.
+_wait_until: ContextVar[float | None] = ContextVar(
+    "randirandi_smtp_wait_until", default=None
+)
+
+
+@contextlib.contextmanager
+def waiting_until(deadline: float) -> Iterator[None]:
+    """Within the block, an SMTP connection opened in this thread waits for the
+    provider until `deadline` (a `time.monotonic()` moment) when that is
+    longer than its configured timeout, never shorter. The deadline holds for
+    the whole conversation, not for each step. The sandbox router's own SMTP
+    connection is opened in the same thread, so it waits as well.
+
+    On 16 December 2026 Scaleway's mail service took longer than the
+    configured 10 seconds to accept four login codes in a row, and the member
+    never got one (incident `2026-12-16-randirandi-mail-failed`). A login code
+    is worth sending for as long as it can be used, so its sender waits that
+    long and no longer."""
+    token = _wait_until.set(deadline)
+    try:
+        yield
+    finally:
+        _wait_until.reset(token)
+
+
+def _until(base: type[smtplib.SMTP], deadline: float) -> type[smtplib.SMTP]:
+    """`base` whose every read and write gets the time left to `deadline` as
+    its socket timeout. smtplib does all of its talking through `send` and
+    `getreply` (the TLS handshake runs with the timeout the last of them set),
+    and turns a timeout in either into `SMTPServerDisconnected`."""
+
+    class Until(base):  # type: ignore[misc,valid-type]
+        def _left(self) -> None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.close()
+                raise smtplib.SMTPServerDisconnected("The wait for the provider ended.")
+            if self.sock is not None:
+                self.sock.settimeout(left)
+
+        def send(self, s: Any) -> None:
+            self._left()
+            super().send(s)
+
+        def getreply(self) -> tuple[int, bytes]:
+            self._left()
+            reply: tuple[int, bytes] = super().getreply()
+            return reply
+
+    return Until
+
 
 class SmtpBackend(smtp.EmailBackend):
     """Django's SMTP backend, with each message's Message-ID on the domain of
-    its own From address.
+    its own From address, and a longer wait inside `waiting_until`.
 
     Django names the Message-ID after the machine (`socket.getfqdn()`); in a
     container that is a bare host name with no domain. On 21 November 2026
@@ -29,6 +85,37 @@ class SmtpBackend(smtp.EmailBackend):
     Django's when the From address has no usable domain. The id is set on
     the message itself, so sending the same message again keeps it.
     """
+
+    # The waiting_until deadline this connection keeps, decided when it opens.
+    _deadline: float | None = None
+
+    @property
+    def connection_class(self) -> type[smtplib.SMTP]:
+        base: type[smtplib.SMTP] = super().connection_class
+        # A test that replaces smtplib with a stand-in gets the stand-in.
+        if self._deadline is None or not isinstance(base, type):
+            return base
+        return _until(base, self._deadline)
+
+    def open(self) -> bool | None:
+        deadline = _wait_until.get()
+        if (
+            self.connection is None
+            and deadline is not None
+            and self.timeout is not None
+            and deadline - time.monotonic() > self.timeout
+        ):
+            self._deadline = deadline
+            # Connecting, before any read or write, waits the time left too.
+            self.timeout = deadline - time.monotonic()
+        return super().open()
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            # A reopened connection decides its wait afresh.
+            self._deadline = None
 
     def send_messages(self, email_messages: Sequence[EmailMessage]) -> int:
         for message in email_messages:

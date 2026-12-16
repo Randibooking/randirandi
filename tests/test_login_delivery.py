@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Durable email delivery without identity lookup in the request path."""
 
+import contextlib
+import logging
 import re
-from collections.abc import Callable
+import smtplib
+import socket
+import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager
 from datetime import timedelta
-from threading import Barrier, Event
+from threading import Barrier, Event, Thread
 from unittest import mock
 
 import pytest
@@ -13,14 +19,16 @@ from django.core import mail
 from django.core.mail import EmailMessage
 from django.core.mail.backends.locmem import EmailBackend
 from django.db import close_old_connections, connection, connections
+from django.test import override_settings
 
 from randirandi.core import login_delivery
-from randirandi.core.login_codes import verify_code
+from randirandi.core.login_codes import LIFETIME, NETWORK_REQUEST_LIMIT, verify_code
 from randirandi.core.login_delivery import enqueue_code, send_pending_codes
 from randirandi.core.login_identity import identifier_digest
 from randirandi.core.member_data import export_member, utc_now
 from randirandi.core.models import LoginAttempt, LoginCode, LoginRequest, Member
 from randirandi.core.retention import purge_organization
+from randirandi.mail_configuration import mailers, waiting_until
 from tests import made_up
 from tests.capacity_app import application_login
 from tests.fresh_code import fresh
@@ -229,19 +237,21 @@ def test_claimed_requests_are_not_counted_twice(made: made_up.MadeUp) -> None:
     )
 
 
-def test_real_background_worker_releases_connection_and_does_not_hold_transaction(
+def test_a_request_made_while_another_waits_gets_its_own_sender(
     made: made_up.MadeUp,
 ) -> None:
-    enqueue(made)
-    started, release = Event(), Event()
-    closed: list[Callable[[], bool]] = []
+    """16 December 2026: a member asked again while Scaleway still held the
+    first code. The second request gets a sender of its own on the website,
+    with the long wait, instead of the worker's short timeout. Neither sender
+    holds a database connection, let alone a transaction, while it waits."""
+    first = enqueue(made)
+    started: list[Event] = [Event(), Event()]
+    release = Event()
+    held: list[bool] = []
 
     def send(backend: EmailBackend, messages: list[EmailMessage]) -> int:
-        raw = connection.connection
-        assert raw is not None
-        closed.append(lambda: bool(raw.closed))
-        assert not connection.in_atomic_block and connection.get_autocommit()
-        started.set()
+        held.append(connection.connection is not None)
+        (started[1] if started[0].is_set() else started[0]).set()
         assert release.wait(10)
         return 1
 
@@ -250,13 +260,192 @@ def test_real_background_worker_releases_connection_and_does_not_hold_transactio
     ):
         try:
             login_delivery.wake_delivery()
-            assert started.wait(10)
-            # A stalled SMTP call does not keep the organization locked.
-            enqueue(made, "another@example.test")
+            assert started[0].wait(10)
+            second = enqueue(made)
             login_delivery.wake_delivery()
-            assert len(closed) == 1
+            # The second is sent while the first still waits.
+            assert started[1].wait(10)
         finally:
             release.set()
-            assert login_delivery._wake_lock.acquire(timeout=10)
-            login_delivery._wake_lock.release()
-    assert all(is_closed() for is_closed in closed)
+            for _ in range(NETWORK_REQUEST_LIMIT):
+                assert login_delivery._senders.acquire(timeout=10)
+            for _ in range(NETWORK_REQUEST_LIMIT):
+                login_delivery._senders.release()
+    assert held == [False, False]
+    assert not (
+        LoginRequest.objects.of(made.organization)
+        .filter(challenge__in=[first, second])
+        .exists()
+    )
+
+
+@contextmanager
+def slow_provider(delay: float, step: float = 0.0) -> Iterator[tuple[int, list[bytes]]]:
+    """A fictional SMTP server on this machine that waits `delay` seconds
+    before its greeting and `step` seconds before every later reply, and
+    accepts one message in plain text. Yields its port and the commands it
+    received."""
+    commands: list[bytes] = []
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(10)
+
+        def server() -> None:
+            connection, _address = listener.accept()
+            with contextlib.suppress(OSError), connection:
+                connection.settimeout(10)
+                stream = connection.makefile("rwb")
+                time.sleep(delay)
+                stream.write(b"220 fictional SMTP\r\n")
+                stream.flush()
+                while line := stream.readline():
+                    command = line.split()[0].upper() if line.split() else b""
+                    commands.append(command)
+                    if command == b"DATA":
+                        stream.write(b"354 fictional\r\n")
+                        stream.flush()
+                        while stream.readline() not in (b".\r\n", b""):
+                            pass
+                        reply = b"250 queued\r\n"
+                    elif command == b"QUIT":
+                        reply = b"221 bye\r\n"
+                    else:
+                        reply = b"250 fictional\r\n"
+                    time.sleep(step)
+                    stream.write(reply)
+                    stream.flush()
+                    if command == b"QUIT":
+                        break
+
+        thread = Thread(target=server, daemon=True)
+        thread.start()
+        try:
+            yield listener.getsockname()[1], commands
+        finally:
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def provider_at(port: int, timeout: float) -> dict[str, object]:
+    """The production SMTP settings pointed at the fictional server, without
+    TLS or login (the server has neither) and with a short configured timeout
+    in place of the 10 seconds, so the test does not wait that long."""
+    configuration = mailers(
+        {
+            "RANDIRANDI_SMTP_USER": "fictional-project",
+            "RANDIRANDI_SMTP_PASSWORD": "fictional-test-only",
+            "RANDIRANDI_SMTP_HOST": "127.0.0.1",
+            "RANDIRANDI_SMTP_PORT": str(port),
+        },
+        console=False,
+    )
+    options = configuration["default"]["OPTIONS"]
+    options.update(use_tls=False, username=None, password=None, timeout=timeout)
+    return configuration
+
+
+def test_the_websites_drain_waits_for_a_slow_provider_and_the_worker_does_not(
+    made: made_up.MadeUp, caplog: pytest.LogCaptureFixture
+) -> None:
+    """16 December 2026: Scaleway took longer than the configured timeout to
+    take four login codes, and the member never got one. A provider slower
+    than the configured timeout now gets the code from the website's drain;
+    the worker's job still gives up, so it never holds up the jobs after it."""
+    caplog.set_level(logging.INFO, logger="randirandi.core.login_delivery")
+    delay, configured = 1.0, 0.3
+    with slow_provider(delay) as (port, commands):
+        enqueue(made)
+        with override_settings(MAILERS=provider_at(port, configured)):
+            send_pending_codes()
+    failed = re.search(r"login email delivery failed after ([0-9]+) ms", caplog.text)
+    assert failed is not None and int(failed.group(1)) >= configured * 1000
+    assert b"DATA" not in commands
+    caplog.clear()
+
+    with slow_provider(delay) as (port, commands):
+        enqueue(made)
+        with override_settings(MAILERS=provider_at(port, configured)):
+            send_pending_codes(wait_for_code=True)
+    assert commands == [b"EHLO", b"MAIL", b"RCPT", b"DATA", b"QUIT"]
+    assert "login email delivery failed" not in caplog.text
+    handed = re.search(r"login email handed over in ([0-9]+) ms", caplog.text)
+    assert handed is not None and int(handed.group(1)) >= delay * 1000
+
+
+def test_the_wait_ends_with_the_code_and_is_never_shorter_than_configured() -> None:
+    configuration = mailers(
+        {
+            "RANDIRANDI_SMTP_USER": "fictional-project",
+            "RANDIRANDI_SMTP_PASSWORD": "fictional-test-only",
+        },
+        console=False,
+    )
+    message = EmailMessage(
+        "Code", "Your fictional code", "post@example.test", ["member@example.test"]
+    )
+
+    def timeout_used(waiting: AbstractContextManager[None]) -> float:
+        with (
+            override_settings(MAILERS=configuration),
+            mock.patch("smtplib.SMTP") as plain,
+        ):
+            plain.return_value.sendmail.return_value = {}
+            with waiting, mail.mailers["default"] as connection:
+                connection.send_messages([message])
+            return float(plain.call_args.kwargs["timeout"])
+
+    life = LIFETIME.total_seconds()
+    assert timeout_used(contextlib.nullcontext()) == 10
+    assert life - 5 < timeout_used(waiting_until(time.monotonic() + life)) <= life
+    # A deadline sooner than the configured timeout never shortens it.
+    assert timeout_used(waiting_until(time.monotonic() + 2)) == 10
+    assert timeout_used(waiting_until(time.monotonic() - 1)) == 10
+
+
+def test_the_sandbox_routers_own_connection_waits_too() -> None:
+    configuration = mailers(
+        {
+            "RANDIRANDI_SMTP_USER": "fictional-project",
+            "RANDIRANDI_SMTP_PASSWORD": "fictional-test-only",
+        },
+        console=True,
+        sandbox_to=["owner@example.test"],
+    )
+    message = EmailMessage(
+        "Code", "Your fictional code", "post@example.test", ["owner@example.test"]
+    )
+    life = LIFETIME.total_seconds()
+    with (
+        override_settings(MAILERS=configuration),
+        mock.patch("smtplib.SMTP") as plain,
+    ):
+        plain.return_value.sendmail.return_value = {}
+        with (
+            waiting_until(time.monotonic() + life),
+            mail.mailers["default"] as connection,
+        ):
+            assert connection.send_messages([message]) == 1
+        assert life - 5 < plain.call_args.kwargs["timeout"] <= life
+
+
+def test_the_wait_ends_with_the_code_also_for_a_provider_slow_at_every_step() -> None:
+    """The deadline holds for the whole conversation: a provider that takes
+    0.9 s for each reply is given up at the 1 s deadline, during its second
+    reply. A limit of the time left set once, per step, would let that reply
+    come at 1.8 s and give up only at the third."""
+    message = EmailMessage(
+        "Code", "Your fictional code", "post@example.test", ["member@example.test"]
+    )
+    with slow_provider(0.0, step=0.9) as (port, commands):
+        started = time.monotonic()
+        with (
+            override_settings(MAILERS=provider_at(port, 0.3)),
+            pytest.raises(smtplib.SMTPServerDisconnected),
+            waiting_until(started + 1.0),
+            mail.mailers["default"] as connection,
+        ):
+            connection.send_messages([message])
+        given_up = time.monotonic() - started
+    assert 1.0 <= given_up < 1.4
+    assert commands == [b"EHLO", b"MAIL"]

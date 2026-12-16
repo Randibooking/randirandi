@@ -6,6 +6,7 @@ import email.message
 import io
 import re
 import ssl
+from collections.abc import Callable
 from unittest import mock
 
 import pytest
@@ -118,6 +119,7 @@ def test_refused_tls_closes_real_socket_without_sending_credentials(
     from tests import made_up
 
     made = made_up.everything()
+    send: Callable[[], None]
     if delivery == "login":
         enqueue_code(
             organization=made.organization,
